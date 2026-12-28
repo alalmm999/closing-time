@@ -3,7 +3,7 @@
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  "vars": { "ORIGINS": "https://deem79ma-droid.github.io" },
+  "vars": { "ORIGINS": "https://alalmm999.github.io" },
   "durable_objects": {
     "bindings": [
       { "name": "ROOM", "class_name": "Room" },
