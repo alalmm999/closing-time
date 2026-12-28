@@ -4,6 +4,11 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "vars": { "ORIGINS": "https://alalmm999.github.io" },
+  "ratelimits": [
+    { "name": "RL_JOIN", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } },
+    { "name": "RL_LIST", "namespace_id": "7302", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "observability": { "enabled": false },
   "durable_objects": {
     "bindings": [
       { "name": "ROOM", "class_name": "Room" },
