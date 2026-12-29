@@ -4,7 +4,7 @@ import { DurableObject } from 'cloudflare:workers';
 
 const MAX_MSG = 24000, MAX_GMSG = 4000, MAX_RATE = 70, MAX_GUEST = 6, GRACE = 25000, PLAZA = 40, PTICK = 400;
 // 술래잡기 시간(초): 모이기, 숨기, 잡기, 결과
-const TG = { count: 15, hide: 25, run: 300, end: 12 }, STAKE = 20, WIN = 20, PER = 5, INV = 10, INVCD = 40, taggers = (n) => Math.max(1, Math.floor(n / 5));
+const TG = { count: 15, hide: 25, run: 300, end: 12 }, STAKE = 200, WIN = 200, PER = 50, INV = 10, INVCD = 40, taggers = (n) => Math.max(1, Math.floor(n / 5));
 const num = (v, a, b) => Math.max(a, Math.min(b, Number(v) | 0));
 const nameOf = (s) => String(s || '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 8) || '손님';
 
