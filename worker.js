@@ -4,7 +4,7 @@ import { DurableObject } from 'cloudflare:workers';
 
 const MAX_MSG = 24000, MAX_GMSG = 4000, MAX_RATE = 70, MAX_GUEST = 6, GRACE = 25000, PLAZA = 40, PTICK = 400;
 // 술래잡기 시간(초): 모이기, 숨기, 잡기, 결과
-const TG = { count: 15, hide: 25, run: 300, end: 12 }, STAKE = 20, BONUS = 10, INV = 10, INVCD = 40, taggers = (n) => Math.max(1, Math.floor(n / 5));
+const TG = { count: 15, hide: 25, run: 300, end: 12 }, STAKE = 20, WIN = 20, PER = 5, INV = 10, INVCD = 40, taggers = (n) => Math.max(1, Math.floor(n / 5));
 const num = (v, a, b) => Math.max(a, Math.min(b, Number(v) | 0));
 const nameOf = (s) => String(s || '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 8) || '손님';
 
@@ -13,6 +13,22 @@ const hashIp = async (salt, ip) => [...new Uint8Array(await crypto.subtle.digest
 // 한 곳에서 너무 많이 두드리면 막는다 (방 번호 찍어 맞추기 방지)
 const tooMany = async (rl, key) => { try { return rl ? !(await rl.limit({ key })).success : false; } catch { return false; } };
 
+/* ---- 계정과 관리자 ---- 비번은 되돌릴 수 없게 바꿔서만 저장한다. 이메일, 전화번호, IP 는 저장하지 않는다 */
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''), enc = (s) => new TextEncoder().encode(s), sha = async (s) => hex(await crypto.subtle.digest('SHA-256', enc(s))), rand = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
+const kdf = async (pw, salt) => hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc(salt), iterations: 100000 }, await crypto.subtle.importKey('raw', enc(pw), 'PBKDF2', false, ['deriveBits']), 256));
+const same = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+const idOf = (s) => { s = typeof s === 'string' ? s.trim().normalize('NFC').toLowerCase() : ''; return /^[\p{L}\p{N}_]{3,12}$/u.test(s) ? s : ''; };
+const EASY = /^(.)\1+$|^(0?12345678\d*|87654321|password\d*|qwer(ty)?1234|qwertyui.*|asdf1234|abcd1234|1q2w3e4r.*|11112222|12341234)$/i, pwBad = (p, id) => typeof p !== 'string' || p.length < 8 || p.length > 64 ? 'short' : EASY.test(p) || p.toLowerCase() === id ? 'weak' : '';
+const dataOf = (d) => { const o = {}; if (d && typeof d === 'object') for (const k of Object.keys(d).slice(0, 12)) if (/^closing-[a-z0-9-]{2,12}$/.test(k) && typeof d[k] === 'string') o[k] = d[k]; return JSON.stringify(o).length <= 48000 ? o : null; };
+const newCode = () => { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', B = crypto.getRandomValues(new Uint32Array(12)); return [...B].map((x, i) => (i && i % 4 === 0 ? '-' : '') + A[x % A.length]).join(''); }, codeOf = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+// 처음 한 번만 쓰는 관리자 비번(되돌릴 수 없게 바꾼 값). 게임 안에서 바꾸면 이 값은 안 쓰인다. 비번을 잊으면 v 를 올리고 새 값을 넣는다
+const ADM = { v: 1, s: '5579a179742d459ad1ad043993de0765', h: '96864e1ef43abc783fd49106eb45f3317ee3f582493eadba62fd0e11019635ae' };
+
+// 같이 하려면 로그인한 계정의 한 번짜리 표가 있어야 한다. 누구인지, 관리자인지는 여기서 붙이고 밖에서 온 값은 버린다
+const OPEN = 0, shut = (code, why) => { const [c, s] = Object.values(new WebSocketPair()); s.accept(); s.close(code, why); return new Response(null, { status: 101, webSocket: c }); };
+const badge = async (req, u, env) => { const id = idOf(u.searchParams.get('who')), p = u.searchParams.get('pass') || '', P = id && p.length === 48 ? await env.BOARD.getByName('u:' + id).usePass(p) : OPEN ? { adm: 0, mute: 0 } : null; if (!P) return null; const H = new Headers(req.headers); H.set('X-Uid', encodeURIComponent(id)); H.set('X-Adm', P.adm ? '1' : '0'); H.set('X-Mute', P.mute ? '1' : '0'); return new Request(req, { headers: H }); };
+const tagOf = (req) => ({ uid: decodeURIComponent(req.headers.get('X-Uid') || ''), adm: req.headers.get('X-Adm') === '1' ? 1 : 0, mute: req.headers.get('X-Mute') === '1' ? 1 : 0, at: Date.now() });
+
 export default {
   async fetch(req, env) {
     const u = new URL(req.url), o = req.headers.get('Origin') || '', ok = String(env.ORIGINS || '').split(',').map((s) => s.trim()).includes(o);
@@ -20,12 +36,24 @@ export default {
     if (u.pathname === '/') return new Response('폐장 시간 서버가 켜져 있어요.', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     if (u.pathname === '/rooms' && (!ok || await tooMany(env.RL_LIST, ip))) return new Response('[]', { status: ok ? 429 : 403, headers: H });
     if (u.pathname === '/rooms') return new Response(JSON.stringify(await env.BOARD.getByName('main').list()), { headers: H });
+    // 계정, 관리자. 글은 전부 본문으로만 받는다 (주소에 비번이 남지 않게)
+    if (u.pathname === '/acct' || u.pathname === '/admin') {
+      const out = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: H }); if (!ok) return out({ e: 'no' }, 403); if (req.method !== 'POST') return out({ e: 'no' }, 405);
+      let b; try { if (Number(req.headers.get('Content-Length') || 0) > 200000) return out({ e: 'big' }); const t = await req.text(); if (t.length > 60000) return out({ e: 'big' }); b = JSON.parse(t); } catch { return out({ e: 'no' }, 400); } if (!b || typeof b !== 'object') return out({ e: 'no' }, 400);
+      const B = (n) => env.BOARD.getByName(n);
+      if (u.pathname === '/admin') { if (await tooMany(env.RL_JOIN, 'adm|' + ip)) return out({ e: 'slow' }); const me = idOf(b.id), uid = me && await B('u:' + me).uidOf(b.t); if (!uid) return out({ e: 'login' }); return out(await B('admin').admin({ a: b.a, pw: b.pw, nw: b.nw, k: b.k, who: b.who, id: me, uid }, ip)); }
+      const id = idOf(b.id); if (!id) return out({ e: 'id' }); if (!['new', 'in', 'load', 'save', 'out', 'pw', 'del', 'reset', 'pass'].includes(b.a)) return out({ e: 'no' }, 400);
+      if (await tooMany(env.RL_JOIN, b.a === 'save' || b.a === 'load' || b.a === 'out' || b.a === 'pass' ? 'sv|' + id + '|' + ip : 'ac|' + ip)) return out({ e: 'slow' });
+      if (b.a === 'new') { const e = pwBad(b.pw, id); if (e) return out({ e }); if ((await B('u:' + id).acct({ a: 'has', id })).has) return out({ e: 'taken' }); if (!await B('signup').slot(ip)) return out({ e: 'many' }); }
+      return out(await B('u:' + id).acct({ ...b, id }, ip));
+    }
     // 노는 모드: 40명이 차면 다음 공원으로 보낸다
     if (u.pathname === '/plaza' || u.pathname === '/tag') {
       if (!ok) return new Response('허락되지 않은 사이트', { status: 403 });
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('웹소켓만', { status: 426 });
       if (await tooMany(env.RL_JOIN, ip)) return new Response('잠깐 뒤에 다시', { status: 429 });
-      for (let n = 1; n <= 6; n++) { const r = await env.ROOM.getByName(u.pathname.slice(1) + '-' + n).fetch(req); if (r.status !== 409) return r; }
+      const pq = await badge(req, u, env); if (!pq) return shut(4011, 'login');
+      for (let n = 1; n <= 6; n++) { const r = await env.ROOM.getByName(u.pathname.slice(1) + '-' + n).fetch(pq); if (r.status !== 409) return r; }
       return new Response('자리가 없다', { status: 503 });
     }
     const m = u.pathname.match(/^\/room\/(\d{5})$/);
@@ -33,7 +61,7 @@ export default {
     if (!ok) return new Response('허락되지 않은 사이트', { status: 403 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('웹소켓만', { status: 426 });
     if (await tooMany(env.RL_JOIN, ip)) return new Response('잠깐 뒤에 다시', { status: 429 });
-    return env.ROOM.getByName(m[1]).fetch(req);
+    const pq = await badge(req, u, env); return pq ? env.ROOM.getByName(m[1]).fetch(pq) : shut(4011, 'login');
   },
 };
 
@@ -43,6 +71,47 @@ export class Board extends DurableObject {
   put(code, r) { if (this.rooms.has(code) || this.rooms.size < 200) this.rooms.set(code, { ...r, t: Date.now() }); }
   del(code) { this.rooms.delete(code); }
   list() { const o = []; for (const [k, r] of this.rooms) { if (Date.now() - r.t > 50000) this.rooms.delete(k); else o.push([k, r.n, r.c, r.m, r.g, r.d]); } return o.slice(-40).reverse(); }
+  /* 틀린 횟수: 한 곳에서 10분에 6번, 전부 합쳐 한 시간에 60번까지. 비번을 맞춰 보기 전에 먼저 센다 */
+  async tryOk(ip) { const st = this.ctx.storage, now = Date.now(), f = (await st.get('f')) || { s: crypto.randomUUID(), m: {}, g: [0, 0] }; for (const k in f.m) if (f.m[k][1] < now) delete f.m[k]; if (f.g[1] < now) f.g = [0, now + 36e5]; const who = await hashIp(f.s, ip), e = f.m[who] || [0, now + 6e5]; if (e[0] >= 6 || f.g[0] >= 60) return false; e[0]++; f.g[0]++; f.m[who] = e; await st.put('f', f); return true; }
+  async good(ip) { const st = this.ctx.storage, f = await st.get('f'); if (f) { delete f.m[await hashIp(f.s, ip)]; f.g[0] = Math.max(0, f.g[0] - 1); await st.put('f', f); } }
+  async ticket(only) { const st = this.ctx.storage, t = rand(32), now = Date.now(), L = only ? [] : ((await st.get('tok')) || []).filter((x) => x[1] > now).slice(-4); L.push([await sha(t), now + 90 * 864e5]); await st.put('tok', L); return t; }
+  async valid(t) { if (typeof t !== 'string' || t.length !== 64) return false; const h = await sha(t); return ((await this.ctx.storage.get('tok')) || []).some((x) => x[1] > Date.now() && same(x[0], h)); }
+  /* 하루에 한 곳에서 만들 수 있는 계정 수 */
+  day = ''; made = new Map(); dsalt = '';
+  async slot(ip) { const d = new Date().toISOString().slice(0, 10); if (this.day !== d) { this.day = d; this.made.clear(); this.dsalt = crypto.randomUUID(); } const w = await hashIp(this.dsalt, ip), n = this.made.get(w) || 0; if (n >= 10) return false; this.made.set(w, n + 1); return true; }
+  /* 계정 하나마다 이 물건이 하나씩 따로 있다 */
+  async acct(b, ip) {
+    const st = this.ctx.storage, a = b.a, id = b.id, A = await st.get('acct');
+    if (a === 'has') return { ok: 1, has: A ? 1 : 0 };
+    if (a === 'new') { if (A) return { e: 'taken' }; const e = pwBad(b.pw, id), d = dataOf(b.d); if (e) return { e }; if (!d) return { e: 'big' }; const s = rand(16), h = await kdf(b.pw, s), code = newCode(), cs = rand(16), ch = await sha(cs + codeOf(code)); if (await st.get('acct')) return { e: 'taken' }; await st.put({ acct: { s, h, cs, ch, at: Date.now(), uid: rand(8) }, data: { d, v: 1, w: '' } }); return { ok: 1, t: await this.ticket(1), v: 1, code }; }
+    if (!A) { if (a === 'in') await kdf(String(b.pw || '').slice(0, 64), 'none'); return { e: a === 'in' ? 'bad' : a === 'reset' ? 'code' : 'out' }; }
+    if (a === 'in') { if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (A.ban) return { e: 'banned' }; const D = await st.get('data'); return { ok: 1, t: await this.ticket(), v: D.v, d: D.d }; }
+    if (a === 'reset') { const e = pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await sha(A.cs + codeOf(b.code)), A.ch)) return { e: 'code' }; await this.good(ip); const s = rand(16), code = newCode(), cs = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s), cs, ch: await sha(cs + codeOf(code)) }); await st.delete('tok'); return { ok: 1, code }; }
+    if (!await this.valid(b.t)) return { e: 'out' }; if (A.ban) return { e: 'banned' };
+    // 같이 하기 표: 한 번만 쓰고 1분 뒤에 못 쓴다
+    if (a === 'pass') { if ((A.kick || 0) > Date.now()) return { e: 'kicked' }; const p = rand(24), now = Date.now(), adm = b.k && await this.env.BOARD.getByName('admin').isAdm(b.k, id, A.uid) ? 1 : 0; await st.put('pass', [...((await st.get('pass')) || []).filter((x) => x[1] > now).slice(-5), [await sha(p), now + 60000, adm]]); return { ok: 1, p }; }
+    if (a === 'load') { const D = await st.get('data'); return { ok: 1, v: D.v, w: D.w, d: D.d }; }
+    if (a === 'save') { const D = await st.get('data'), w = String(b.w || '').slice(0, 24), d = dataOf(b.d); if (!d) return { e: 'big' }; if (b.v !== D.v && !(w && w === D.w)) return { e: 'old' }; await st.put('data', { d, v: D.v + 1, w }); return { ok: 1, v: D.v + 1 }; }
+    if (a === 'out') { const h = await sha(b.t); await st.put('tok', ((await st.get('tok')) || []).filter((x) => x[0] !== h)); return { ok: 1 }; }
+    if (a === 'pw' || a === 'del') { const e = a === 'pw' && pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (a === 'del') { await this.env.BOARD.getByName('admin').gone(id, A.uid); await st.deleteAll(); return { ok: 1 }; } const s = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
+    return { e: 'no' };
+  }
+  async usePass(p) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || A.ban || (A.kick || 0) > Date.now()) return null; const h = await sha(p), L = (await st.get('pass')) || [], e = L.find((x) => x[1] > Date.now() && same(x[0], h)); if (!e) return null; await st.put('pass', L.filter((x) => x !== e)); return { adm: e[2], mute: A.mute ? 1 : 0 }; }
+  async uidOf(t) { const A = await this.ctx.storage.get('acct'); return A && !A.ban && await this.valid(t) ? A.uid : null; }
+  async flag(k, v) { const A = await this.ctx.storage.get('acct'); if (A && ['ban', 'mute', 'kick'].includes(k)) await this.ctx.storage.put('acct', { ...A, [k]: v }); }
+  /* 관리자: 관리자 비번을 처음 맞힌 계정 하나만 관리자 계정이 된다 */
+  async isAdm(k, id, uid) { const o = await this.ctx.storage.get('own'); return !!o && o.id === id && o.uid === uid && await this.valid(k); }
+  async gone(id, uid) { const st = this.ctx.storage, o = await st.get('own'); if (o && o.id === id && o.uid === uid) await st.delete(['own', 'tok']); }
+  async addBan(id, n) { const st = this.ctx.storage, L = ((await st.get('bans')) || []).filter((x) => x[0] !== id); L.push([id, n, Date.now()]); await st.put('bans', L.slice(-1000)); }
+  async admin(b, ip) {
+    const st = this.ctx.storage, S = await st.get('adm'), A = S && S.v >= ADM.v ? S : ADM; if (A === ADM && (await st.get('seed')) !== ADM.v) { await st.delete(['tok', 'own']); await st.put('seed', ADM.v); }
+    const okPw = async () => { if (!await this.tryOk(ip)) return 'slow'; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return 'bad'; await this.good(ip); return ''; };
+    if (b.a === 'in') { const e = await okPw(); if (e) return { e }; const o = await st.get('own'); if (o && (o.id !== b.id || o.uid !== b.uid)) return { e: 'owner' }; if (!o) await st.put('own', { id: b.id, uid: b.uid }); return { ok: 1, t: await this.ticket() }; }
+    if (!await this.isAdm(b.k, b.id, b.uid)) return { e: 'out' };
+    if (b.a === 'bans') return { ok: 1, l: ((await st.get('bans')) || []).slice().reverse() }; if (b.a === 'unban') { const w = idOf(b.who); if (!w) return { e: 'no' }; await this.env.BOARD.getByName('u:' + w).flag('ban', 0); await st.put('bans', ((await st.get('bans')) || []).filter((x) => x[0] !== w)); return { ok: 1 }; } if (b.a === 'chk') return { ok: 1 };
+    if (b.a === 'pw') { const w = pwBad(b.nw, 'admin'); if (w) return { e: w }; const e = await okPw(); if (e) return { e }; const s = rand(16); await st.put('adm', { v: ADM.v, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
+    return { e: 'no' };
+  }
 }
 
 // 방 하나. 방장(h) 한 명과 손님(g) 여럿
@@ -53,6 +122,22 @@ export class Room extends DurableObject {
   host() { return this.live('h')[0]; }
   reject(code, why) { const [c, s] = Object.values(new WebSocketPair()); s.accept(); s.close(code, why); return new Response(null, { status: 101, webSocket: c }); }
 
+  /* ---- 관리자 ---- 방장보다 위. 표에 관리자 도장이 찍힌 연결만 할 수 있고, 관리자에게는 아무도 못 한다 */
+  tell(w, d) { try { w.send(w.deserializeAttachment().r === 'p' ? JSON.stringify(['A', ...d]) : '#A ' + JSON.stringify(d)); } catch {} }
+  crowd() { return [...this.live('h'), ...this.live('g'), ...this.live('p')]; }
+  sid(a) { return a.r === 'h' ? 'h' : a.id; }
+  ranks() { const L = [...this.live('h'), ...this.live('g')], s = L.map((w) => w.deserializeAttachment()).filter((a) => a.adm).map((a) => this.sid(a)); for (const w of L) this.tell(w, ['adm', s, w.deserializeAttachment().adm]); }
+  roll(ws) { this.tell(ws, ['list', this.crowd().map((w) => w.deserializeAttachment()).map((a) => [this.sid(a), a.mute ? 1 : 0, a.sc ? 1 : 0])]); }
+  async boss(ws, act, t, nick) {
+    if (act === 'off') { const a = ws.deserializeAttachment(); a.adm = 0; ws.serializeAttachment(a); if (a.r === 'p') { this.all(['l', a.id], ws); this.all(['j', a.id, a.n, a.c, a.l, 0], ws); } else this.ranks(); return; }
+    if (act === 'list') return this.roll(ws); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const U = b.uid ? this.env.BOARD.getByName('u:' + b.uid) : null, n = nameOf(b.n || nick);
+    if (act === 'warn') this.tell(t, ['warn']);
+    if (act === 'mute' || act === 'unmute') { b.mute = act === 'mute' ? 1 : 0; t.serializeAttachment(b); this.tell(t, ['mute', b.mute]); if (U) await U.flag('mute', b.mute); }
+    if (act === 'scare' || act === 'calm') { b.sc = act === 'scare' ? 1 : 0; t.serializeAttachment(b); this.tell(t, ['scare', b.sc]); }
+    if (act === 'kick' || act === 'ban') { if (U) { await U.flag(act, act === 'ban' ? 1 : Date.now() + 6e5); if (act === 'ban') await this.env.BOARD.getByName('admin').addBan(b.uid, n); } try { t.close(act === 'ban' ? 4010 : 4012, 'admin'); } catch {} if (b.r === 'h') await this.end(); else await this.left(t, b); }
+    this.roll(ws);
+  }
+
   /* ---- 노는 모드 (사람 40명) ---- 받은 것을 모아 0.4초마다 한 묶음으로 뿌린다 */
   pos = new Map(); dirty = new Set(); vote = new Map(); timer = 0;
   all(d, no) { const t = typeof d === 'string' ? d : JSON.stringify(d); for (const w of this.live('p')) if (w !== no && w.deserializeAttachment().ok) try { w.send(t); } catch {} }
@@ -60,11 +145,11 @@ export class Room extends DurableObject {
     const L = this.live('p'); if (L.length >= PLAZA) return new Response('full', { status: 409 });
     const st = this.ctx.storage; let salt = await st.get('psalt'), ban = (await st.get('pban')) || [];
     if (!salt || Date.now() - salt[1] > 864e5) { salt = [crypto.randomUUID(), Date.now()]; ban = []; await st.put({ psalt: salt, pban: ban }); }
-    const who = await hashIp(salt[0], req.headers.get('CF-Connecting-IP') || ''); if (ban.some((b) => b[0] === who && b[1] > Date.now())) return this.reject(4003, 'ban');
+    const who = await hashIp(salt[0], req.headers.get('CF-Connecting-IP') || ''); if (req.headers.get('X-Adm') !== '1' && ban.some((b) => b[0] === who && b[1] > Date.now())) return this.reject(4003, 'ban');
     const A = L.map((w) => w.deserializeAttachment()); if (A.filter((a) => a.who === who).length >= 15) return this.reject(4005, 'many');
     let id = 1; while (A.some((a) => a.id === id)) id++;
-    const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['p']); s.serializeAttachment({ r: 'p', id, who, tg: tg ? 1 : 0 });
-    s.send(JSON.stringify(['h', id, Date.now(), PLAZA, A.filter((a) => a.ok).map((a) => [a.id, a.n, a.c, a.l || null, tg ? null : this.pos.get(a.id) || a.p || null])]));
+    const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['p']); const me = tagOf(req); s.serializeAttachment({ r: 'p', id, who, tg: tg ? 1 : 0, ...me });
+    s.send(JSON.stringify(['h', id, Date.now(), PLAZA, A.filter((a) => a.ok).map((a) => [a.id, a.n, a.c, a.l || null, tg ? null : this.pos.get(a.id) || a.p || null, a.adm]), me.adm])); if (me.mute) this.tell(s, ['mute', 1]);
     return new Response(null, { status: 101, webSocket: c });
   }
   flush() {
@@ -91,7 +176,7 @@ export class Room extends DurableObject {
       if (L.length < 2) return this.phase('wait', 0);
       // 술래는 무작위. 방금 술래였던 사람은 되도록 뺀다
       const ids = L.map(([, a]) => a.id), k = taggers(ids.length), sh = (x) => { for (let i = x.length - 1; i > 0; i--) { const j = Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296 * (i + 1)); [x[i], x[j]] = [x[j], x[i]]; } return x; }, pick = [...sh(ids.filter((i) => !T.last.has(i))), ...sh(ids.filter((i) => T.last.has(i)))].slice(0, k);
-      Object.assign(T, { n: T.n + 1, in: new Set(ids), tag: new Set(pick), out: new Set(), hid: new Map(), inv: new Map(), bars: [], lock: new Map(), stk: new Map(), pool: 0, last: new Set(pick) });
+      Object.assign(T, { n: T.n + 1, in: new Set(ids), tag: new Set(pick), out: new Set(), hid: new Map(), inv: new Map(), bars: [], lock: new Map(), stk: new Map(), kc: new Map(), pool: 0, last: new Set(pick) });
       for (const [, a] of L) if (T.tag.has(a.id)) { T.stk.set(a.id, a.st || 0); T.pool += a.st || 0; }
       return this.phase('hide', TG.hide);
     }
@@ -99,7 +184,7 @@ export class Room extends DurableObject {
     if (T.ph === 'run') this.tagEnd(1);
   }
   /* 정산: 술래가 지면 판돈을 살아남은 사람끼리 똑같이 나눈다 */
-  tagEnd(win) { const T = this.T, S = this.runners(), pay = new Map(); if (win && S.length) { const q = Math.floor(T.pool / S.length); let rest = T.pool - q * S.length; for (const [, a] of S) pay.set(a.id, q + (rest-- > 0 ? 1 : 0)); } else for (const [, a] of this.tagL()) if (T.tag.has(a.id)) pay.set(a.id, (T.stk.get(a.id) || 0) + BONUS); for (const [w, a] of this.tagL()) this.to(w, ['r', win ? 1 : 0, T.pool, pay.get(a.id) || 0, S.length, T.n]); this.phase('end', TG.end); }
+  tagEnd(win) { const T = this.T, S = this.runners(), pay = new Map(); if (win && S.length) { const q = Math.floor(T.pool / S.length); let rest = T.pool - q * S.length; for (const [, a] of S) pay.set(a.id, q + (rest-- > 0 ? 1 : 0)); } else for (const [, a] of this.tagL()) if (T.tag.has(a.id)) pay.set(a.id, (T.stk.get(a.id) || 0) + WIN + PER * (T.kc.get(a.id) || 0)); for (const [w, a] of this.tagL()) this.to(w, ['r', win ? 1 : 0, T.pool, pay.get(a.id) || 0, S.length, T.n, T.kc && T.kc.get(a.id) || 0]); this.phase('end', TG.end); }
   tagCheck() { const T = this.T; if (T.ph !== 'run' && T.ph !== 'hide') return; if (!this.tagL().some(([, a]) => T.tag.has(a.id))) return this.tagEnd(1); if (!this.runners().length) this.tagEnd(0); }
   tagLeft(a) { const T = this.T; T.hid.delete(a.id); T.inv.delete(a.id); if (T.ph === 'count' && this.tagL().filter(([, b]) => b.id !== a.id).length < 2) { this.phase('wait', 0); return; } if (T.in) { T.in.delete(a.id); T.tag.delete(a.id); T.out.delete(a.id); this.tagState(); this.tagCheck(); } if (!this.tagL().some(([, b]) => b.id !== a.id)) { clearTimeout(this.tt); T.ph = 'wait'; T.in = null; } }
   tagSend() {
@@ -107,7 +192,7 @@ export class Room extends DurableObject {
     for (const [w, a] of L) { const me = this.pos.get(a.id) || a.p, tg = on && T.tag.has(a.id); let hb = 0; const o = []; for (const [b, p] of A) { if (b.id === a.id) continue; const bt = T.tag.has(b.id), h = T.hid.has(b.id), d = me ? Math.hypot(p[0] - me[0], p[2] - me[2]) + Math.abs(p[1] - me[1]) * 2 : 1e9, iv = (T.inv.get(b.id) || 0) > now; if (tg && !bt) { if (h && d < 9) hb = 1; if (T.ph === 'hide' || h || d > 42) continue; } if (on && !tg && bt && (iv || d > 70)) continue; o.push([b.id, ...p.slice(0, 5), p[5], p[6], p[7], (h ? 1 : 0) | (iv ? 2 : 0)]); } this.to(w, ['w', now, o, hb]); }
     clearTimeout(this.idle); if (on) this.idle = setTimeout(() => this.tagSend(), 900); // 아무도 안 움직여도 보이게
   }
-  catchIt(a, id) { const T = this.T; T.out.add(id); T.hid.delete(id); this.all(['k', id, this.runners().length]); this.mark(a.id); this.tagCheck(); }
+  catchIt(a, id) { const T = this.T; T.out.add(id); T.hid.delete(id); const c = (T.kc.get(a.id) || 0) + 1; T.kc.set(a.id, c); this.all(['k', id, this.runners().length, a.id, c]); this.mark(a.id); this.tagCheck(); }
   tagMsg(ws, a, d, now, p) {
     const T = this.T, k = d[0], me = p, tg = T.ph === 'run' && T.tag.has(a.id), run = (T.ph === 'run' || T.ph === 'hide') && T.in && T.in.has(a.id) && !T.tag.has(a.id) && !T.out.has(a.id), far = (q, r) => Math.hypot(q[0] - me[0], q[2] - me[2]) > r || Math.abs(q[1] - me[1]) > 2.5, f = (v, x, y) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(x, Math.min(y, v)) * 100) / 100 : 0; };
     a.cd = a.cd || {}; const cool = (n, s) => { if ((a.cd[n] || 0) > now) return true; a.cd[n] = now + s * 1000; ws.serializeAttachment(a); return false; };
@@ -126,16 +211,18 @@ export class Room extends DurableObject {
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 14) return ws.close(4008, 'rate');
     let d; try { d = JSON.parse(m); } catch { return; } if (!Array.isArray(d)) return;
     const f = (v, x, y) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(x, Math.min(y, v)) * 100) / 100 : 0; };
-    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 900 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l], ws); if (a.tg) this.tagJoin(ws, a); return; }
+    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws); if (a.tg) this.tagJoin(ws, a); return; }
     if (!a.ok) return;
     const p = this.pos.get(a.id) || a.p || [0, 0, 70, 0, 0, 0, -1, -1];
     if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); }
     if (d[0] === 'r') { const r = num(d[1], -1, 60), n = num(d[2], 1, 60); let s = -1; if (r >= 0) { const u = new Set(); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.id === a.id) continue; const e = this.pos.get(b.id) || b.p; if (e && e[6] === r) u.add(e[7]); } for (let i = 0; i < n; i++) if (!u.has(i)) { s = i; break; } } const e = p.slice(); e[6] = s < 0 ? -1 : r; e[7] = s; this.pos.set(a.id, e); a.p = e; ws.serializeAttachment(a); ws.send(JSON.stringify(['s', r, s])); this.mark(a.id); }
+    if (d[0] === 'A') { if (!a.adm) return; const t = typeof d[2] === 'string' && d[2][0] === 'm' ? this.said.get(num(d[2].slice(1), 0, 1e9)) : num(d[2], 0, 99); return this.boss(ws, d[1], this.live('p').find((x) => x.deserializeAttachment().id === t)); }
+    if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
     if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 5)], ws);
     if (a.tg && this.tagMsg(ws, a, d, now, p)) return;
     if (d[0] === 'X' && a.tg) { const i = this.said.get(num(d[1], 0, 1e9)); if (!i) return; d = ['x', i]; }
-    if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(), v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
+    if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
   }
 
   async fetch(req) {
@@ -146,18 +233,18 @@ export class Room extends DurableObject {
       if (key.length < 8 || (old && old !== key)) return this.reject(4001, 'taken');
       for (const w of this.live('h')) w.close(4000, 'again');
       await st.put({ key, code, salt: (await st.get('salt')) || crypto.randomUUID() }); await st.deleteAlarm();
-      const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['h']); s.serializeAttachment({ r: 'h' });
-      s.send('#ok ' + this.live('g').map((w) => w.deserializeAttachment().id).join(','));
+      const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['h']); s.serializeAttachment({ r: 'h', ...tagOf(req) });
+      s.send('#ok ' + this.live('g').map((w) => w.deserializeAttachment().id).join(',')); this.ranks(); if (tagOf(req).mute) this.tell(s, ['mute', 1]);
       return new Response(null, { status: 101, webSocket: c });
     }
     const h = this.host();
     if (!h) return this.reject(4004, 'none');
     const who = await hashIp(await st.get('salt'), ip);
-    if (((await st.get('ban')) || []).includes(who)) return this.reject(4003, 'ban');
+    if (req.headers.get('X-Adm') !== '1' && ((await st.get('ban')) || []).includes(who)) return this.reject(4003, 'ban');
     if (this.live('g').length >= MAX_GUEST) return this.reject(4005, 'full');
     const id = crypto.randomUUID().slice(0, 8), [c, s] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(s, ['g', id]); s.serializeAttachment({ r: 'g', id, who });
-    h.send('#in ' + id); s.send('#ok');
+    this.ctx.acceptWebSocket(s, ['g', id]); s.serializeAttachment({ r: 'g', id, who, ...tagOf(req) });
+    h.send('#in ' + id); s.send('#ok'); this.ranks(); if (tagOf(req).mute) this.tell(s, ['mute', 1]);
     return new Response(null, { status: 101, webSocket: c });
   }
 
@@ -167,6 +254,8 @@ export class Room extends DurableObject {
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0 };
     if (now - q.t > 1000) { q.t = now; q.n = 0; }
     this.rate.set(ws, q); if (++q.n > MAX_RATE) return ws.close(4008, 'rate');
+    if (m.startsWith('#A ')) { if (!a.adm) return; let d; try { d = JSON.parse(m.slice(3)); } catch { return; } if (Array.isArray(d)) await this.boss(ws, d[0], [...this.live('h'), ...this.live('g')].find((w) => this.sid(w.deserializeAttachment()) === d[1]), d[2]); return; }
+    if (a.mute && m[0] !== '#') { let d; try { d = JSON.parse(a.r === 'g' ? m : m.slice(m.indexOf('\n') + 1)); } catch { return; } if (d && d.k === 'ch' && !(a.r === 'h' && d.f)) return this.tell(ws, ['mute', 1]); }
     if (a.r === 'g') { if (m[0] !== '#') { const h = this.host(); if (h) h.send(a.id + '\n' + m); } return; }
     if (m[0] === '#') return this.command(m);
     const i = m.indexOf('\n'), to = m.slice(0, i), d = m.slice(i + 1); if (i < 0) return;
@@ -177,13 +266,16 @@ export class Room extends DurableObject {
     const st = this.ctx.storage, code = await st.get('code'), B = this.env.BOARD.getByName('main');
     if (m.startsWith('#pub ')) { let r; try { r = JSON.parse(m.slice(5)); } catch { return; } await B.put(code, { n: nameOf(r.n), c: num(r.c, 1, 4), m: num(r.m, 2, 4), g: r.g ? 1 : 0, d: num(r.d, 1, 3) }); }
     if (m === '#hide') await B.del(code);
-    if (m.startsWith('#kick ')) for (const g of this.live(m.slice(6))) { const a = g.deserializeAttachment(); if (a.r !== 'g') continue; await st.put('ban', [...((await st.get('ban')) || []), a.who].slice(-50)); g.close(4003, 'ban'); }
-    if (m.startsWith('#drop ')) for (const g of this.live(m.slice(6))) if (g.deserializeAttachment().r === 'g') g.close(4005, 'full');
+    if (m.startsWith('#kick ')) for (const g of this.live(m.slice(6))) { const a = g.deserializeAttachment(); if (a.r !== 'g') continue; if (a.adm) { const h = this.host(); if (h) this.tell(h, ['no']); continue; } await st.put('ban', [...((await st.get('ban')) || []), a.who].slice(-50)); g.close(4003, 'ban'); }
+    if (m.startsWith('#drop ')) for (const g of this.live(m.slice(6))) { const a = g.deserializeAttachment(); if (a.r === 'g' && !a.adm) g.close(4005, 'full'); }
     if (m === '#end') await this.end();
   }
 
   async webSocketClose(ws) {
-    const a = ws.deserializeAttachment(); this.rate.delete(ws); try { ws.close(1000); } catch {} if (a.r === 'p') { this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws); if (a.tg) this.tagLeft(a); return; }
+    const a = ws.deserializeAttachment(); if (a.bye) return; try { ws.close(1000); } catch {} await this.left(ws, a);
+  }
+  async left(ws, a) {
+    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws); if (a.tg) this.tagLeft(a); return; }
     if (a.r === 'g') { const h = this.host(); if (h) h.send('#out ' + a.id); } else if (!this.host()) await this.ctx.storage.setAlarm(Date.now() + GRACE);
   }
   async webSocketError(ws) { await this.webSocketClose(ws); }
