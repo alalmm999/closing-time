@@ -246,6 +246,17 @@ export class Room extends DurableObject {
     if (k === 'B') { const b = T.bars.find((e) => e[0] === num(d[1], 1, 1e9)); if (tg && b && !far(b.slice(1, 4), 4)) { T.bars = T.bars.filter((e) => e !== b); this.all(['B', b[0]]); } return true; }
     return false;
   }
+  /* 자유 모드에서 때리기, 새총, 어부바, 하수구 물. 가까이 있는지, 너무 빠르지 않은지는 여기서 확인한다 */
+  cd = new Map(); swT = 0;
+  fight(ws, a, d, now, p) {
+    if (!['at', 'pg', 'po', 'sw'].includes(d[0])) return false; const seat = (w) => w.deserializeAttachment(), at = (id) => id > 0 && id !== a.id ? this.live('p').find((w) => { const b = seat(w); return b.ok && b.id === id; }) : null, pos = (b) => this.pos.get(b.id) || b.p, up = (q) => q && !((q[5] & 17) === 1) && !((q[5] & 24) === 8) && q[6] < 0;
+    if (d[0] === 'po') { for (const w of this.live('p')) { const b = seat(w); if (b.pg === a.id) { b.pg = 0; w.serializeAttachment(b); this.all(['pg', b.id, 0]); } } return true; }
+    if (d[0] === 'pg' && !num(d[1], 0, 99)) { if (a.pg) { a.pg = 0; ws.serializeAttachment(a); this.all(['pg', a.id, 0], ws); } return true; }
+    if (!up(p)) return true;
+    if (d[0] === 'sw') { if (now - this.swT > 28000) { this.swT = now; this.all(['sw', now]); } return true; }
+    if (d[0] === 'at') { const t = num(d[1], 0, 3); if (now < (this.cd.get(a.id) || 0)) return true; this.cd.set(a.id, now + [450, 920, 900, 1100][t]); const w = at(num(d[2], 0, 99)), q = w && pos(seat(w)); let ok = 0; if (up(q)) { const l = Math.hypot(q[0] - p[0], q[2] - p[2]), safe = q[1] < 1 && q[1] > -4 && q[2] > 42 && Math.abs(q[0]) < 10; if (!safe && l < [4, 4.3, 4, 30][t] && Math.abs(q[1] - p[1]) < (t === 3 ? 16 : 2.5)) ok = seat(w).id; } this.all(['at', a.id, t, ok, Math.round(Math.max(-7, Math.min(7, Number(d[3]) || 0)) * 100) / 100]); return true; }
+    const w = at(num(d[1], 0, 99)); if (!w || a.pg || now < (this.cd.get(a.id) || 0)) return true; const b = seat(w), q = pos(b); if (!up(q) || b.pg || this.live('p').some((x) => { const y = seat(x); return y.pg === b.id || y.pg === a.id; }) || Math.hypot(q[0] - p[0], q[2] - p[2]) > 4 || Math.abs(q[1] - p[1]) > 2) return true; this.cd.set(a.id, now + 800); a.pg = b.id; ws.serializeAttachment(a); this.all(['pg', a.id, b.id]); return true;
+  }
   async plazaMsg(ws, a, m) {
     if (m.length > 1400) return ws.close(4009, 'size');
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 14) return ws.close(4008, 'rate');
@@ -260,7 +271,7 @@ export class Room extends DurableObject {
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
     if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 6)], ws);
-    if (a.tg && this.tagMsg(ws, a, d, now, p)) return;
+    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; if (!a.tg && this.fight(ws, a, d, now, p)) return;
     if (d[0] === 'X' && a.tg) { const i = this.said.get(num(d[1], 0, 1e9)); if (!i) return; d = ['x', i]; }
     if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
   }
