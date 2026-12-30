@@ -27,7 +27,7 @@ const ADM = { v: 1, s: '5579a179742d459ad1ad043993de0765', h: '96864e1ef43abc783
 // 같이 하려면 로그인한 계정의 한 번짜리 표가 있어야 한다. 누구인지, 관리자인지는 여기서 붙이고 밖에서 온 값은 버린다
 const OPEN = 0, shut = (code, why) => { const [c, s] = Object.values(new WebSocketPair()); s.accept(); s.close(code, why); return new Response(null, { status: 101, webSocket: c }); };
 const badge = async (req, u, env) => { const id = idOf(u.searchParams.get('who')), p = u.searchParams.get('pass') || '', P = id && p.length === 48 ? await env.BOARD.getByName('u:' + id).usePass(p) : OPEN ? { adm: 0, mute: 0 } : null; if (!P) return null; const H = new Headers(req.headers); H.set('X-Uid', encodeURIComponent(id)); H.set('X-Adm', P.adm ? '1' : '0'); H.set('X-Mute', P.mute ? '1' : '0'); return new Request(req, { headers: H }); };
-const tagOf = (req) => ({ uid: decodeURIComponent(req.headers.get('X-Uid') || ''), adm: req.headers.get('X-Adm') === '1' ? 1 : 0, mute: req.headers.get('X-Mute') === '1' ? 1 : 0, at: Date.now() });
+const tagOf = (req) => ({ uid: decodeURIComponent(req.headers.get('X-Uid') || ''), adm: req.headers.get('X-Adm') === '1' ? 1 : 0, mute: req.headers.get('X-Mute') === '1' ? 2 : 0, at: Date.now() });
 
 /* ---- 접속 기록 (보안용) ---- IP, 나라, 통신사, 기기 종류만 30일 동안 적고 스스로 지운다. 관리자만 본다. 비번은 절대 적지 않는다 */
 const SK = ['site', 'game', 'inok', 'inbad', 'made', 'play', 'adok', 'adbad', 'odd'], KEEP = 30, DAY = 864e5, dayOf = (t) => new Date(t + 324e5).toISOString().slice(0, 10);
@@ -167,13 +167,29 @@ export class Room extends DurableObject {
   tell(w, d) { try { w.send(w.deserializeAttachment().r === 'p' ? JSON.stringify(['A', ...d]) : '#A ' + JSON.stringify(d)); } catch {} }
   crowd() { return [...this.live('h'), ...this.live('g'), ...this.live('p')]; }
   sid(a) { return a.r === 'h' ? 'h' : a.id; }
-  ranks() { const L = [...this.live('h'), ...this.live('g')], s = L.map((w) => w.deserializeAttachment()).filter((a) => a.adm).map((a) => this.sid(a)); for (const w of L) this.tell(w, ['adm', s, w.deserializeAttachment().adm]); }
-  roll(ws) { this.tell(ws, ['list', this.crowd().map((w) => w.deserializeAttachment()).map((a) => [this.sid(a), a.mute ? 1 : 0, a.sc ? 1 : 0])]); }
+  /* 직위: 관리자 > 방장 > 부방장. 부방장은 방장이 없을 때만 힘이 있다. 전부 여기서 확인한다 */
+  hAt = 0;
+  away() { return !this.host() || this.hAt > 0 && Date.now() - this.hAt > 8000; }
+  rank(a) { return a.adm ? 3 : a.r === 'h' ? 2 : a.r === 'g' && a.dep ? 1 : 0; }
+  can(a) { const k = this.rank(a); return k === 1 ? (this.away() ? 1 : 0) : k; }
+  ranks() { const L = [...this.live('h'), ...this.live('g')], A = L.map((w) => w.deserializeAttachment()), s = A.filter((a) => a.adm).map((a) => this.sid(a)), d = A.find((a) => a.r === 'g' && a.dep); L.forEach((w, i) => this.tell(w, ['adm', s, A[i].adm, d ? d.id : '', this.rank(A[i])])); }
+  roll(ws) { this.tell(ws, ['list', this.crowd().map((w) => w.deserializeAttachment()).map((a) => [this.sid(a), a.mute ? 1 : 0, a.sc ? 1 : 0]), this.can(ws.deserializeAttachment())]); }
+  /* 방 안에서만 듣는 명령. 계정은 건드리지 않는다 */
+  async chief(ws, act, t, arg) {
+    const st = this.ctx.storage, me = ws.deserializeAttachment(), k = this.can(me); if (!this.rank(me)) return; if (act === 'list') return this.roll(ws); if (!k) { this.tell(ws, ['no', 1]); return this.roll(ws); }
+    if (act === 'bans') return this.tell(ws, ['bans', ((await st.get('banU')) || []).map((x) => [x[1], x[2]])]);
+    if (act === 'unban') { const L = (await st.get('banU')) || []; await st.put('banU', L.filter((x) => x[2] !== Number(arg))); return this.tell(ws, ['bans', L.filter((x) => x[2] !== Number(arg)).map((x) => [x[1], x[2]])]); }
+    if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.r !== 'g') return; if (b.adm) return this.tell(ws, ['no']);
+    if (act === 'dep' || act === 'undep') { if (k < 2) return; for (const x of this.live('g')) { const y = x.deserializeAttachment(); if (y.dep) { y.dep = 0; x.serializeAttachment(y); } } if (act === 'dep') { const c = t.deserializeAttachment(); c.dep = 1; t.serializeAttachment(c); await st.put('dep', b.uid); } else await st.delete('dep'); this.ranks(); return this.roll(ws); }
+    if (act === 'mute' || act === 'unmute') { if (b.mute === 2) return this.tell(ws, ['no', 2]); b.mute = act === 'mute' ? 1 : 0; t.serializeAttachment(b); this.tell(t, ['mute', b.mute]); const G = ((await st.get('gag')) || []).filter((x) => x !== b.uid); if (b.mute) G.push(b.uid); await st.put('gag', G.slice(-50)); }
+    if (act === 'kick' || act === 'ban') { if (act === 'ban') await st.put('banU', [...((await st.get('banU')) || []).filter((x) => x[0] !== b.uid), [b.uid, nameOf(arg), Date.now()]].slice(-100)); if (b.dep) await st.delete('dep'); try { t.close(act === 'ban' ? 4014 : 4013, 'host'); } catch {} await this.left(t, b); if (b.dep) this.ranks(); }
+    this.roll(ws);
+  }
   async boss(ws, act, t, nick) {
     if (act === 'off') { const a = ws.deserializeAttachment(); a.adm = 0; ws.serializeAttachment(a); if (a.r === 'p') { this.all(['l', a.id], ws, 1); this.all(['j', a.id, a.n, a.c, a.l, 0], ws, 1); } else this.ranks(); return; }
     if (act === 'list') return this.roll(ws); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const U = b.uid ? this.env.BOARD.getByName('u:' + b.uid) : null, n = nameOf(b.n || nick);
     if (act === 'warn') this.tell(t, ['warn']);
-    if (act === 'mute' || act === 'unmute') { b.mute = act === 'mute' ? 1 : 0; t.serializeAttachment(b); this.tell(t, ['mute', b.mute]); if (U) await U.flag('mute', b.mute); }
+    if (act === 'mute' || act === 'unmute') { b.mute = act === 'mute' ? 2 : 0; t.serializeAttachment(b); this.tell(t, ['mute', b.mute]); if (U) await U.flag('mute', b.mute ? 1 : 0); }
     if (act === 'scare' || act === 'calm') { b.sc = act === 'scare' ? 1 : 0; t.serializeAttachment(b); this.tell(t, ['scare', b.sc]); }
     if (act === 'kick' || act === 'ban') { if (U) { await U.flag(act, act === 'ban' ? 1 : Date.now() + 6e5); if (act === 'ban') await this.env.BOARD.getByName('admin').addBan(b.uid, n); } try { t.close(act === 'ban' ? 4010 : 4012, 'admin'); } catch {} if (b.r === 'h') await this.end(); else await this.left(t, b); }
     this.roll(ws);
@@ -267,24 +283,31 @@ export class Room extends DurableObject {
     if (d[0] === 'sw') { if (now - this.swT > 28000) { this.swT = now; this.all(['sw', now]); } return true; }
     if (d[0] === 'sh') { const i = num(d[1], 0, 99); if (now - (this.sl.get(i) || 0) < 5000) { const s = at(i); if (s) try { s.send(JSON.stringify(['sh', a.id])); } catch {} } return true; }
     if (d[0] === 'at' && num(d[1], 0, 3) === 3) { if (now < (this.cd.get(a.id) || 0)) return true; const q = d.slice(4, 10).map(Number); if (q.length < 6 || !q.every(Number.isFinite) || Math.hypot(q[0] - p[0], q[2] - p[2]) > 5 || Math.abs(q[1] - p[1] - 1.5) > 4 || Math.hypot(q[3], q[4], q[5]) > 18.5) return true; this.cd.set(a.id, now + 1100); this.sl.set(a.id, now); this.all(['at', a.id, 3, 0, Math.round(Math.max(-7, Math.min(7, Number(d[3]) || 0)) * 100) / 100, ...q.map((v) => Math.round(v * 100) / 100)]); return true; }
-    if (d[0] === 'at') { const t = num(d[1], 0, 3); if (now < (this.cd.get(a.id) || 0)) return true; this.cd.set(a.id, now + [450, 920, 900, 1100][t]); const w = at(num(d[2], 0, 99)), q = w && pos(seat(w)); let ok = 0; if (up(q)) { const l = Math.hypot(q[0] - p[0], q[2] - p[2]), safe = q[1] < 1 && q[1] > -4 && q[2] > 42 && Math.abs(q[0]) < 10; if (!safe && l < [4, 4.3, 4, 30][t] && Math.abs(q[1] - p[1]) < (t === 3 ? 16 : 2.5)) ok = seat(w).id; } this.all(['at', a.id, t, ok, Math.round(Math.max(-7, Math.min(7, Number(d[3]) || 0)) * 100) / 100]); return true; }
+    if (d[0] === 'at') { const t = num(d[1], 0, 3); if (now < (this.cd.get(a.id) || 0)) return true; this.cd.set(a.id, now + [450, 920, 450, 1100][t]); const w = at(num(d[2], 0, 99)), q = w && pos(seat(w)); let ok = 0; if (up(q)) { const l = Math.hypot(q[0] - p[0], q[2] - p[2]), safe = q[1] < 1 && q[1] > -4 && q[2] > 42 && Math.abs(q[0]) < 10; if (!safe && l < [4, 4.3, 4, 30][t] && Math.abs(q[1] - p[1]) < (t === 3 ? 16 : 2.5)) ok = seat(w).id; } this.all(['at', a.id, t, ok, Math.round(Math.max(-7, Math.min(7, Number(d[3]) || 0)) * 100) / 100]); return true; }
     const w = at(num(d[1], 0, 99)); if (!w || a.pg || now < (this.cd.get(a.id) || 0)) return true; const b = seat(w), q = pos(b); if (!up(q) || b.pg || this.live('p').some((x) => { const y = seat(x); return y.pg === b.id || y.pg === a.id; }) || Math.hypot(q[0] - p[0], q[2] - p[2]) > 4 || Math.abs(q[1] - p[1]) > 2) return true; this.cd.set(a.id, now + 800); a.pg = b.id; ws.serializeAttachment(a); this.all(['pg', a.id, b.id]); return true;
   }
+  /* 4인용 자전거 열 대. 빈자리인지, 가까이 있는지는 여기서 정한다 */
+  bks = null;
+  async bkLoad() { if (this.bks) return; const z = await this.ctx.storage.get('bk'); if (this.bks) return; this.bks = Array.from({ length: 10 }, (_, i) => ({ p: Array.isArray(z) && z[i] ? z[i] : null, s: [0, 0, 0, 0] })); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.bk && !b.bye && this.bks[b.bk[0]]) this.bks[b.bk[0]].s[b.bk[1]] = b.id; } }
+  bkRow(i) { const b = this.bks[i]; return ['bk', i, ...(b.p || [null, null, null]), ...b.s]; }
+  bkFree(a, d, p) { const o = a.bk; if (!o || !this.bks) return; a.bk = null; const b = this.bks[o[0]]; if (b.s[o[1]] === a.id) b.s[o[1]] = 0; if (o[1] === 0) { const q = d ? d.slice(3, 6).map(Number) : [], ok = q.length === 3 && q.every(Number.isFinite) && Math.hypot(q[0] - p[0], q[1] - p[2]) < 6; b.p = (ok ? q : [p[0], p[2], p[3]]).map((v) => Math.round(v * 100) / 100); this.ctx.storage.put('bk', this.bks.map((x) => x.p)); } this.all(this.bkRow(o[0])); }
+  async bike(ws, a, d, now, p) { await this.bkLoad(); if (d[1] === -1) { if (a.bk) { this.bkFree(a, d, p); ws.serializeAttachment(a); } return; } const i = num(d[1], 0, 9), k = num(d[2], 0, 3), b = this.bks[i]; if (now < (this.bt.get(a.id) || 0) || b.s[k]) return; const dr = b.s[0] && this.pos.get(b.s[0]), q = dr ? [dr[0], dr[2]] : b.p; if (q && Math.hypot(q[0] - p[0], q[1] - p[2]) > 7 || p[5] & 1 || p[6] >= 0) return; this.bt.set(a.id, now + 400); if (a.bk) this.bkFree(a, null, p); b.s[k] = a.id; a.bk = [i, k]; ws.serializeAttachment(a); this.all(this.bkRow(i)); }
+  bt = new Map();
   async plazaMsg(ws, a, m) {
     if (m.length > 1400) return ws.close(4009, 'size');
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 14) return ws.close(4008, 'rate');
     let d; try { d = JSON.parse(m); } catch { return; } if (!Array.isArray(d)) return;
     const f = (v, x, y) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(x, Math.min(y, v)) * 100) / 100 : 0; };
-    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); else { this.npcBoss(now); if (this.nm) ws.send(JSON.stringify(['nm', this.nm])); } return; }
+    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); else { this.npcBoss(now); if (this.nm) ws.send(JSON.stringify(['nm', this.nm])); await this.bkLoad(); this.bks.forEach((b, i) => { if (b.p || b.s.some(Boolean)) ws.send(JSON.stringify(this.bkRow(i))); }); } return; }
     if (!a.ok) return;
     const p = this.pos.get(a.id) || a.p || [0, 0, 70, 0, 0, 0, -1, -1];
     if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); }
-    if (d[0] === 'r') { const r = num(d[1], -1, 60), n = num(d[2], 1, 60); let s = -1; if (r >= 0) { const u = new Set(); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.id === a.id) continue; const e = this.pos.get(b.id) || b.p; if (e && e[6] === r) u.add(e[7]); } for (let i = 0; i < n; i++) if (!u.has(i)) { s = i; break; } } const e = p.slice(); e[6] = s < 0 ? -1 : r; e[7] = s; this.pos.set(a.id, e); a.p = e; ws.serializeAttachment(a); ws.send(JSON.stringify(['s', r, s])); this.mark(a.id); }
+    if (d[0] === 'r') { const r = num(d[1], -1, 60), n = num(d[2], 1, 60); let s = -1; if (r >= 0) { const u = new Set(); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.id === a.id) continue; const e = this.pos.get(b.id) || b.p; if (e && e[6] === r) u.add(e[7]); } for (let i = 0; i < n; i++) if (!u.has(i)) { s = i; break; } const k = num(d[3], -1, 60); if (d[3] !== undefined && k >= 0 && k < n && !u.has(k)) s = k; } const e = p.slice(); e[6] = s < 0 ? -1 : r; e[7] = s; this.pos.set(a.id, e); a.p = e; ws.serializeAttachment(a); ws.send(JSON.stringify(['s', r, s])); this.mark(a.id); }
     if (d[0] === 'A') { if (!a.adm) return; const t = typeof d[2] === 'string' && d[2][0] === 'm' ? this.said.get(num(d[2].slice(1), 0, 1e9)) : num(d[2], 0, 99); return this.boss(ws, d[1], this.live('p').find((x) => x.deserializeAttachment().id === t)); }
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
-    if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 6)], ws);
-    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; if (!a.tg && (this.crowd2(ws, a, d, now) || this.fight(ws, a, d, now, p))) return;
+    if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 7)], ws);
+    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; if (!a.tg && d[0] === 'bk') return this.bike(ws, a, d, now, p); if (!a.tg && (this.crowd2(ws, a, d, now) || this.fight(ws, a, d, now, p))) return;
     if (d[0] === 'X' && a.tg) { const i = this.said.get(num(d[1], 0, 1e9)); if (!i) return; d = ['x', i]; }
     if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
   }
@@ -297,7 +320,7 @@ export class Room extends DurableObject {
       if (key.length < 8 || (old && old !== key)) return this.reject(4001, 'taken');
       for (const w of this.live('h')) w.close(4000, 'again');
       await st.put({ key, code, salt: (await st.get('salt')) || crypto.randomUUID() }); await st.deleteAlarm();
-      const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['h']); s.serializeAttachment({ r: 'h', ...tagOf(req) });
+      const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['h']); this.hAt = Date.now(); s.serializeAttachment({ r: 'h', ...tagOf(req) });
       s.send('#ok ' + this.live('g').map((w) => w.deserializeAttachment().id).join(',')); this.ranks(); if (tagOf(req).mute) this.tell(s, ['mute', 1]);
       return new Response(null, { status: 101, webSocket: c });
     }
@@ -305,10 +328,11 @@ export class Room extends DurableObject {
     if (!h) return this.reject(4004, 'none');
     const who = await hashIp(await st.get('salt'), ip);
     if (req.headers.get('X-Adm') !== '1' && ((await st.get('ban')) || []).includes(who)) return this.reject(4003, 'ban');
+    const T = tagOf(req); if (!T.adm && ((await st.get('banU')) || []).some((x) => x[0] === T.uid)) return this.reject(4014, 'ban'); const dep = (await st.get('dep')) === T.uid && T.uid ? 1 : 0; if (!T.mute && ((await st.get('gag')) || []).includes(T.uid)) T.mute = 1;
     if (this.live('g').length >= MAX_GUEST) return this.reject(4005, 'full');
     const id = crypto.randomUUID().slice(0, 8), [c, s] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(s, ['g', id]); s.serializeAttachment({ r: 'g', id, who, ...tagOf(req) });
-    h.send('#in ' + id); s.send('#ok'); this.ranks(); if (tagOf(req).mute) this.tell(s, ['mute', 1]);
+    this.ctx.acceptWebSocket(s, ['g', id]); s.serializeAttachment({ r: 'g', id, who, ...T, dep });
+    h.send('#in ' + id); s.send('#ok'); this.ranks(); if (T.mute) this.tell(s, ['mute', 1]);
     return new Response(null, { status: 101, webSocket: c });
   }
 
@@ -318,7 +342,8 @@ export class Room extends DurableObject {
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0 };
     if (now - q.t > 1000) { q.t = now; q.n = 0; }
     this.rate.set(ws, q); if (++q.n > MAX_RATE) return ws.close(4008, 'rate');
-    if (m.startsWith('#A ')) { if (!a.adm) return; let d; try { d = JSON.parse(m.slice(3)); } catch { return; } if (Array.isArray(d)) await this.boss(ws, d[0], [...this.live('h'), ...this.live('g')].find((w) => this.sid(w.deserializeAttachment()) === d[1]), d[2]); return; }
+    if (a.r === 'h') this.hAt = now;
+    if (m.startsWith('#A ')) { if (!this.rank(a)) return; let d; try { d = JSON.parse(m.slice(3)); } catch { return; } if (!Array.isArray(d)) return; if (!a.adm || ['dep', 'undep'].includes(d[0])) await this.chief(ws, d[0], [...this.live('h'), ...this.live('g')].find((w) => this.sid(w.deserializeAttachment()) === d[1]), d[0] === 'unban' ? d[1] : d[2]); else await this.boss(ws, d[0], [...this.live('h'), ...this.live('g')].find((w) => this.sid(w.deserializeAttachment()) === d[1]), d[2]); return; }
     if (a.mute && m[0] !== '#') { let d; try { d = JSON.parse(a.r === 'g' ? m : m.slice(m.indexOf('\n') + 1)); } catch { return; } if (d && d.k === 'ch' && !(a.r === 'h' && d.f)) return this.tell(ws, ['mute', 1]); }
     if (a.r === 'g') { if (m[0] !== '#') { const h = this.host(); if (h) h.send(a.id + '\n' + m); } return; }
     if (m[0] === '#') return this.command(m);
@@ -339,8 +364,8 @@ export class Room extends DurableObject {
     const a = ws.deserializeAttachment(); if (a.bye) return; try { ws.close(1000); } catch {} await this.left(ws, a);
   }
   async left(ws, a) {
-    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws, 1); if (a.tg) this.tagLeft(a); else { this.cn.delete(a.id); this.cd.delete(a.id); if (this.nm === a.id) this.npcBoss(Date.now(), a.id); } return; }
-    if (a.r === 'g') { const h = this.host(); if (h) h.send('#out ' + a.id); } else if (!this.host()) await this.ctx.storage.setAlarm(Date.now() + GRACE);
+    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { if (a.bk) { await this.bkLoad(); this.bkFree(a, null, this.pos.get(a.id) || a.p || [5, 0, 47, 0]); this.bt.delete(a.id); } this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws, 1); if (a.tg) this.tagLeft(a); else { this.cn.delete(a.id); this.cd.delete(a.id); if (this.nm === a.id) this.npcBoss(Date.now(), a.id); } return; }
+    if (a.r === 'g') { const h = this.host(); if (h) h.send('#out ' + a.id); if (a.dep) this.ranks(); } else if (!this.host()) await this.ctx.storage.setAlarm(Date.now() + GRACE);
   }
   async webSocketError(ws) { await this.webSocketClose(ws); }
   async alarm() { if (!this.host()) await this.end(); }
