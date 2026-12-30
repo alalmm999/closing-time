@@ -36,6 +36,34 @@ const ipKey = (ip) => { ip = String(ip || '').toLowerCase().slice(0, 45); if (!i
 const devOf = (s) => { s = String(s || ''); return /bot|crawl|spider|curl|wget|python|scan|http-client|go-http/i.test(s) ? '로봇' : /android/i.test(s) ? '안드로이드' : /iphone|ipad/i.test(s) ? '아이폰' : /windows/i.test(s) ? '윈도우' : /mac os/i.test(s) ? '맥' : /linux/i.test(s) ? '리눅스' : '모름'; };
 const secOf = (req, env) => { const ip = req.headers.get('CF-Connecting-IP') || '', S = () => env.BOARD.getByName('sec'), i = { c: String(req.cf?.country || '').slice(0, 2), o: String(req.cf?.asOrganization || '').slice(0, 40), d: devOf(req.headers.get('User-Agent')) }; return { no: async () => { try { return await S().shutOut(ip); } catch { return 0; } }, hit: async (k, id) => { try { return await S().hit(ip, k, id || '', i); } catch { return 0; } } }; };
 
+/* ---- 친구 ---- 로그인 아이디는 남에게 안 알려 준다. 찾을 때는 친구 코드, 확인은 계정 고유 번호(uid)로 한다 */
+const FMAX = 50, FKEEP = 7 * DAY, frCode = (s) => { s = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return s.length === 8 ? s : ''; }, frWh = (w) => /^(|solo|room|(plaza|tag)-[1-6])$/.test(w) ? w : 'solo';
+const frB = (env) => (n) => env.BOARD.getByName(n);
+// 내 정보. 코드가 없으면 하나 만든다
+async function frSelf(env, id) { const B = frB(env), me = await B('u:' + id).frMe(id); if (!me || me.c) return me; for (let i = 0; i < 5; i++) { const c = newCode().replace(/-/g, '').slice(0, 8); if (!await B('codes').codeSet(c, [id, me.uid])) continue; me.c = await B('u:' + id).frCodeSet(c); if (me.c !== c) await B('codes').codeDel(c, me.uid); return me; } return null; }
+// 신청. 상대가 먼저 신청했으면 바로 친구가 된다. 거절하거나 차단한 사람에게는 보낸 것처럼만 보인다
+async function frMeet(env, A, T) {
+  const B = frB(env), me = B('u:' + A.id), to = B('u:' + T.id), k = await me.frOut(T); if (k === 'both') return { ok: 1, now: await frYes(env, A, T.uid) }; if (k) return { e: k };
+  const s = await to.frReq(A); if (s === 'has') { await me.frAdd(T); return { ok: 1, now: 1 }; } if (s === 'both') { await me.frAdd(T); return { ok: 1, now: 1 }; } if (s === 'none' || s === 'busy') { await me.frDel(T.uid); return { e: s }; } return { ok: 1, quiet: s === 'quiet' ? 1 : 0 };
+}
+async function frYes(env, A, uid) { const B = frB(env), x = await B('u:' + A.id).frTake(uid); if (!x) return 0; if (await B('u:' + x.id).frDone(A)) return 1; await B('u:' + A.id).frDel(x.uid); return 0; }
+async function friend(env, id, b) {
+  const B = frB(env), me = B('u:' + id), e = await me.frIn(b); if (e) return { e }; if (b.a === 'bye') return { ok: 1 }; const A = await frSelf(env, id); if (!A) return { e: 'net' }; let now = 0; const who = frCode(b.who);
+  if (b.a === 'ask') { if (!who) return { e: 'none' }; const t = await B('codes').codeGet(who); if (!t) return { e: 'none' }; if (t[1] === A.uid) return { e: 'me' }; const T = await B('u:' + t[0]).frMe(t[0]); if (!T || T.uid !== t[1]) return { e: 'none' }; const r = await frMeet(env, A, { ...T, c: who }); if (r.e) return r; now = r.now ? 1 : 0; }
+  else if (!['beat', 'list'].includes(b.a)) {
+    const x = await me.frFind(who); if (!x) return { e: 'none' };
+    if (b.a === 'yes') { if (!await frYes(env, A, x.uid)) return { e: 'none' }; now = 1; }
+    if (b.a === 'no' || b.a === 'cut') { await me.frNo(x, b.a === 'cut'); if (b.a === 'cut') await B('u:' + x.id).frDel(A.uid, 1); }
+    if (b.a === 'del' || b.a === 'undo') { await me.frDel(x.uid); await B('u:' + x.id).frDel(A.uid); }
+    if (b.a === 'uncut') await me.frUncut(x.uid); if (b.a === 'novite') await me.frNoV(x.uid);
+    if (b.a === 'inv') { if (!/^(room-\d{5}|(plaza|tag)-[1-6])$/.test(b.p)) return { e: 'no' }; const s = await B('u:' + x.id).frInv(A.uid, b.p); if (s) return { e: s }; }
+  }
+  const V = await me.frView(), F = V.f, o = { ok: 1, now, c: A.c, i: V.i.map((x) => [x.c, x.n]), o: V.o.map((x) => [x.c, x.n]), n: V.n.map((x) => [x.c, x.n]), v: V.v.map((x) => [x.c, x.n, '', x.p]) };
+  // 친구가 켜 있는지는 목록을 볼 때만 물어본다
+  if (b.a !== 'beat') { const S = await Promise.all(F.map((x) => B('u:' + x.id).frPeek(x.uid, A.uid).catch(() => ({ n: x.n, w: '', on: 0 })))), bad = F.filter((x, i) => !S[i]).map((x) => x.uid); if (bad.length) await me.frDrop(bad); o.f = F.map((x, i) => S[i] && [x.c, S[i].n || x.n, S[i].on ? S[i].w : '', S[i].on]).filter(Boolean); }
+  return o;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url), o = req.headers.get('Origin') || '', ok = String(env.ORIGINS || '').split(',').map((s) => s.trim()).includes(o);
@@ -60,13 +88,18 @@ export default {
       if (b.a === 'new') { const e = pwBad(b.pw, id); if (e) return out({ e }); if ((await B('u:' + id).acct({ a: 'has', id })).has) return out({ e: 'taken' }); if (!await B('signup').slot(ip)) return out({ e: 'many' }); }
       const R = await B('u:' + id).acct({ ...b, id }, ip); if (b.a === 'in' || b.a === 'reset') log(R.ok ? 'inok' : 'inbad', id); if (b.a === 'new' && R.ok) log('made', id); if (b.a === 'pass' && R.ok) log('play', id); return out(R);
     }
+    if (u.pathname === '/friend') {
+      const out = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: H }); if (!ok) { ctx.waitUntil(odd()); return out({ e: 'no' }, 403); } if (req.method !== 'POST') return out({ e: 'no' }, 405);
+      let b; try { const t = await req.text(); if (t.length > 2000) return out({ e: 'big' }); b = JSON.parse(t); } catch { return out({ e: 'no' }, 400); } if (!b || typeof b !== 'object' || !['beat', 'list', 'bye', 'ask', 'yes', 'no', 'cut', 'uncut', 'del', 'undo', 'inv', 'novite'].includes(b.a)) return out({ e: 'no' }, 400);
+      const id = idOf(b.id); if (!id) return out({ e: 'out' }); if (await tooMany(env.RL_LIST, 'fr|' + id + '|' + ip) || b.a === 'ask' && await tooMany(env.RL_JOIN, 'fa|' + ip)) return out({ e: 'slow' }); return out(await friend(env, id, b));
+    }
     // 노는 모드: 40명이 차면 다음 공원으로 보낸다
     if (u.pathname === '/plaza' || u.pathname === '/tag') {
       if (!ok) return new Response('허락되지 않은 사이트', { status: 403 });
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('웹소켓만', { status: 426 });
       if (await tooMany(env.RL_JOIN, ip)) return new Response('잠깐 뒤에 다시', { status: 429 });
       const pq = await badge(req, u, env); if (!pq) return shut(4011, 'login');
-      for (let n = 1; n <= 6; n++) { const r = await env.ROOM.getByName(u.pathname.slice(1) + '-' + n).fetch(pq); if (r.status !== 409) return r; }
+      const n0 = num(u.searchParams.get('n'), 0, 6); for (const n of [...new Set([n0, 1, 2, 3, 4, 5, 6])].filter(Boolean)) { const Q = new Headers(pq.headers); Q.set('X-Park', String(n)); const r = await env.ROOM.getByName(u.pathname.slice(1) + '-' + n).fetch(new Request(pq, { headers: Q })); if (r.status !== 409) return r; }
       return new Response('자리가 없다', { status: 503 });
     }
     const m = u.pathname.match(/^\/room\/(\d{5})$/);
@@ -106,7 +139,7 @@ export class Board extends DurableObject {
     if (a === 'load') { const D = await st.get('data'); return { ok: 1, v: D.v, w: D.w, d: D.d }; }
     if (a === 'save') { const D = await st.get('data'), w = String(b.w || '').slice(0, 24), d = dataOf(b.d); if (!d) return { e: 'big' }; if (b.v !== D.v && !(w && w === D.w)) return { e: 'old' }; await st.put('data', { d, v: D.v + 1, w }); return { ok: 1, v: D.v + 1 }; }
     if (a === 'out') { const h = await sha(b.t); await st.put('tok', ((await st.get('tok')) || []).filter((x) => x[0] !== h)); return { ok: 1 }; }
-    if (a === 'pw' || a === 'del') { const e = a === 'pw' && pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (a === 'del') { await this.env.BOARD.getByName('admin').gone(id, A.uid); await st.deleteAll(); return { ok: 1 }; } const s = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
+    if (a === 'pw' || a === 'del') { const e = a === 'pw' && pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (a === 'del') { const F = await this.frAll(); if (F.c) await this.env.BOARD.getByName('codes').codeDel(F.c, A.uid); await this.env.BOARD.getByName('admin').gone(id, A.uid); await st.deleteAll(); return { ok: 1 }; } const s = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
     return { e: 'no' };
   }
   /* ---- 접속 기록 ---- 'sec' 이라는 물건 하나만 쓴다 */
@@ -137,6 +170,31 @@ export class Board extends DurableObject {
     const bad = (m) => m.adbad * 20 + m.inbad * 3 + m.odd, A = [...M.values()], sum = { ip: A.length }; for (const x of SK) sum[x] = A.reduce((s, m) => s + m[x], 0); A.sort((x, y) => bad(y) - bad(x) || y.l - x.l);
     return { ok: 1, er: q.exec('SELECT m,s,v,g,dv,n,l FROM er ORDER BY l DESC LIMIT 60').toArray(), me, sum, l: A.slice(0, 300), ev: q.exec('SELECT t,k,w,id FROM ev WHERE t>=? ORDER BY n DESC LIMIT 100', now - ([1, 7, 30].includes(b.d) ? b.d : 1) * DAY).toArray(), b: [...this.blk].map(([k, u]) => [k, u]).sort((x, y) => y[1] - x[1]) };
   }
+  /* ---- 친구 (계정 물건 안) ---- f 친구, i 받은 신청, o 보낸 신청, n 거절·차단, v 부름. 읽고 쓰는 사이에 다른 물건을 부르지 않는다 */
+  async frAll() { const now = Date.now(), F = (await this.ctx.storage.get('fr')) || { c: '', f: [], i: [], o: [], n: [], v: [] }; F.i = F.i.filter((x) => now - x.t < FKEEP); F.o = F.o.filter((x) => now - x.t < FKEEP + 6e4); F.n = F.n.filter((x) => !x.u || x.u > now); F.v = F.v.filter((x) => now - x.t < 18e4); return F; }
+  async frPut(F) { await this.ctx.storage.put('fr', F); }
+  async frIn(b) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || !await this.valid(b.t)) return 'out'; if (A.ban) return 'banned'; await st.put('seen', { t: b.a === 'bye' ? 0 : Date.now(), w: frWh(b.w), n: nameOf(b.n) }); return ''; }
+  async frMe(id) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || A.ban) return null; const s = await st.get('seen'), F = await this.frAll(); return { id, uid: A.uid, c: F.c, n: s ? s.n : '손님' }; }
+  async frCodeSet(c) { const F = await this.frAll(); if (!F.c) { F.c = c; await this.frPut(F); } return F.c; }
+  async frFind(c) { if (!c) return null; const F = await this.frAll(); return [...F.f, ...F.i, ...F.o, ...F.n].find((x) => x.c === c) || null; }
+  async frView() { const F = await this.frAll(); return { f: F.f, i: F.i, o: F.o, n: F.n.filter((x) => !x.u), v: F.v.map((v) => ({ ...v, ...(F.f.find((x) => x.uid === v.uid) || {}) })).filter((v) => v.c) }; }
+  async frOut(T) { const F = await this.frAll(), is = (x) => x.uid === T.uid; if (F.f.some(is)) return 'has'; if (F.f.length >= FMAX) return 'full'; if (F.i.some(is)) return 'both'; if (!F.o.some(is) && F.o.length >= 20) return 'many'; F.n = F.n.filter((x) => !is(x)); F.o = [...F.o.filter((x) => !is(x)), { c: T.c, id: T.id, uid: T.uid, n: T.n, t: Date.now() }]; await this.frPut(F); return ''; }
+  async frReq(A) { const a = await this.ctx.storage.get('acct'); if (!a || a.ban) return 'none'; const F = await this.frAll(), is = (x) => x.uid === A.uid; if (F.f.some(is)) return 'has'; if (F.n.some(is)) return 'quiet'; if (F.o.some(is) && F.f.length < FMAX) { F.o = F.o.filter((x) => !is(x)); F.f.push({ c: A.c, id: A.id, uid: A.uid, n: A.n }); await this.frPut(F); return 'both'; } if (F.i.some(is)) return 'quiet'; if (F.i.length >= 30) return 'busy'; F.i.push({ c: A.c, id: A.id, uid: A.uid, n: A.n, t: Date.now() }); await this.frPut(F); return 'new'; }
+  async frAdd(T) { const F = await this.frAll(), is = (x) => x.uid === T.uid; F.o = F.o.filter((x) => !is(x)); F.i = F.i.filter((x) => !is(x)); if (!F.f.some(is)) F.f.push({ c: T.c, id: T.id, uid: T.uid, n: T.n }); await this.frPut(F); }
+  async frTake(uid) { const F = await this.frAll(), x = F.i.find((y) => y.uid === uid); if (!x || F.f.length >= FMAX) return null; F.i = F.i.filter((y) => y !== x); F.o = F.o.filter((y) => y.uid !== uid); F.f.push({ c: x.c, id: x.id, uid, n: x.n }); await this.frPut(F); return x; }
+  async frDone(A) { const a = await this.ctx.storage.get('acct'); if (!a) return 0; const F = await this.frAll(), is = (x) => x.uid === A.uid; if (F.f.some(is)) return 1; if (!F.o.some(is) || F.f.length >= FMAX) return 0; F.o = F.o.filter((x) => !is(x)); F.f.push({ c: A.c, id: A.id, uid: A.uid, n: A.n }); await this.frPut(F); return 1; }
+  // keep: 차단당한 쪽의 '보낸 신청'은 그대로 둔다 (차단된 걸 모르게)
+  async frDel(uid, keep) { const F = await this.frAll(), no = (x) => x.uid !== uid; F.f = F.f.filter(no); F.i = F.i.filter(no); if (!keep) F.o = F.o.filter(no); F.v = F.v.filter(no); await this.frPut(F); }
+  async frNo(x, cut) { const F = await this.frAll(), no = (y) => y.uid !== x.uid; if (!cut && !F.i.some((y) => y.uid === x.uid)) return; F.i = F.i.filter(no); if (cut) { F.f = F.f.filter(no); F.o = F.o.filter(no); F.v = F.v.filter(no); } F.n = [...F.n.filter(no), { c: x.c, id: x.id, uid: x.uid, n: x.n, u: cut ? 0 : Date.now() + DAY }].slice(-200); await this.frPut(F); }
+  async frUncut(uid) { const F = await this.frAll(); F.n = F.n.filter((x) => x.uid !== uid); await this.frPut(F); }
+  async frNoV(uid) { const F = await this.frAll(); F.v = F.v.filter((x) => x.uid !== uid); await this.frPut(F); }
+  async frDrop(L) { const F = await this.frAll(); F.f = F.f.filter((x) => !L.includes(x.uid)); await this.frPut(F); }
+  // 서로 친구일 때만 켜 있는지 알려 준다
+  async frPeek(uid, by) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || A.uid !== uid) return null; const F = await this.frAll(); if (!F.f.some((x) => x.uid === by)) return null; const s = (await st.get('seen')) || { t: 0, w: '', n: '' }; return { n: s.n, w: s.w, on: !A.ban && Date.now() - s.t < 15e4 ? 1 : 0 }; }
+  async frInv(by, p) { const st = this.ctx.storage, F = await this.frAll(), now = Date.now(); if (!F.f.some((x) => x.uid === by)) return 'none'; const s = await st.get('seen'); if (!s || now - s.t > 15e4) return 'off'; const o = F.v.find((x) => x.uid === by); if (o && now - o.t < 8000) return 'slow'; F.v = [...F.v.filter((x) => x.uid !== by), { uid: by, p, t: now }].slice(-10); await this.frPut(F); return ''; }
+  async codeSet(c, v) { const st = this.ctx.storage; if (await st.get('c:' + c)) return false; await st.put('c:' + c, v); return true; }
+  async codeGet(c) { return (await this.ctx.storage.get('c:' + c)) || null; }
+  async codeDel(c, uid) { const st = this.ctx.storage, v = await st.get('c:' + c); if (v && v[1] === uid) await st.delete('c:' + c); }
   async usePass(p) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || A.ban || (A.kick || 0) > Date.now()) return null; const h = await sha(p), L = (await st.get('pass')) || [], e = L.find((x) => x[1] > Date.now() && same(x[0], h)); if (!e) return null; await st.put('pass', L.filter((x) => x !== e)); return { adm: e[2], mute: A.mute ? 1 : 0 }; }
   async uidOf(t) { const A = await this.ctx.storage.get('acct'); return A && !A.ban && await this.valid(t) ? A.uid : null; }
   async flag(k, v) { const A = await this.ctx.storage.get('acct'); if (A && ['ban', 'mute', 'kick'].includes(k)) await this.ctx.storage.put('acct', { ...A, [k]: v }); }
@@ -185,6 +243,9 @@ export class Room extends DurableObject {
     if (act === 'kick' || act === 'ban') { if (act === 'ban') await st.put('banU', [...((await st.get('banU')) || []).filter((x) => x[0] !== b.uid), [b.uid, nameOf(arg), Date.now()]].slice(-100)); if (b.dep) await st.delete('dep'); try { t.close(act === 'ban' ? 4014 : 4013, 'host'); } catch {} await this.left(t, b); if (b.dep) this.ranks(); }
     this.roll(ws);
   }
+  /* 같이 있는 사람에게 친구 신청. 상대의 아이디도 코드도 신청한 사람에게 안 알려 준다 */
+  frT = new Map();
+  async friend(ws, t) { const a = ws.deserializeAttachment(), b = t && t.deserializeAttachment(), now = Date.now(); if (!b || t === ws || !a.uid || !b.uid || a.tg || a.uid === b.uid) return; if (now < (this.frT.get(a.uid) || 0)) return this.tell(ws, ['fr', 'slow', '']); if (this.frT.size > 300) this.frT.clear(); this.frT.set(a.uid, now + 1500); const [A, B] = await Promise.all([frSelf(this.env, a.uid), frSelf(this.env, b.uid)]); if (!A || !B) return this.tell(ws, ['fr', 'none', '']); const r = await frMeet(this.env, A, B); this.tell(ws, ['fr', r.e || (r.now ? 'now' : 'sent'), B.n]); if (!r.e && !r.quiet) this.tell(t, ['fr', r.now ? 'now' : 'in', A.n]); }
   async boss(ws, act, t, nick) {
     if (act === 'off') { const a = ws.deserializeAttachment(); a.adm = 0; ws.serializeAttachment(a); if (a.r === 'p') { this.all(['l', a.id], ws, 1); this.all(['j', a.id, a.n, a.c, a.l, 0], ws, 1); } else this.ranks(); return; }
     if (act === 'list') return this.roll(ws); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const U = b.uid ? this.env.BOARD.getByName('u:' + b.uid) : null, n = nameOf(b.n || nick);
@@ -208,7 +269,7 @@ export class Room extends DurableObject {
     const A = L.map((w) => w.deserializeAttachment()); if (A.filter((a) => a.who === who).length >= 15) return this.reject(4005, 'many');
     let id = 1; while (A.some((a) => a.id === id)) id++;
     const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['p']); const me = tagOf(req); s.serializeAttachment({ r: 'p', id, who, tg: tg ? 1 : 0, ...me });
-    s.send(JSON.stringify(['h', id, Date.now(), PLAZA, A.filter((a) => a.ok).map((a) => [a.id, a.n, a.c, a.l || null, tg ? null : this.pos.get(a.id) || a.p || null, a.adm]), me.adm])); if (me.mute) this.tell(s, ['mute', 1]);
+    s.send(JSON.stringify(['h', id, Date.now(), PLAZA, A.filter((a) => a.ok).map((a) => [a.id, a.n, a.c, a.l || null, tg ? null : this.pos.get(a.id) || a.p || null, a.adm]), me.adm, num(req.headers.get('X-Park'), 0, 6)])); if (me.mute) this.tell(s, ['mute', 1]);
     return new Response(null, { status: 101, webSocket: c });
   }
   flush() {
@@ -306,6 +367,7 @@ export class Room extends DurableObject {
     if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); }
     if (d[0] === 'r') { const r = num(d[1], -1, 60), n = num(d[2], 1, 60); let s = -1; if (r >= 0) { const u = new Set(); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.id === a.id) continue; const e = this.pos.get(b.id) || b.p; if (e && e[6] === r) u.add(e[7]); } for (let i = 0; i < n; i++) if (!u.has(i)) { s = i; break; } const k = num(d[3], -1, 60); if (d[3] !== undefined && k >= 0 && k < n && !u.has(k)) s = k; } const e = p.slice(); e[6] = s < 0 ? -1 : r; e[7] = s; this.pos.set(a.id, e); a.p = e; ws.serializeAttachment(a); ws.send(JSON.stringify(['s', r, s])); this.mark(a.id); }
     if (d[0] === 'A') { if (!a.adm) return; const t = typeof d[2] === 'string' && d[2][0] === 'm' ? this.said.get(num(d[2].slice(1), 0, 1e9)) : num(d[2], 0, 99); return this.boss(ws, d[1], this.live('p').find((x) => x.deserializeAttachment().id === t)); }
+    if (d[0] === 'F') return this.friend(ws, this.live('p').find((x) => { const b = x.deserializeAttachment(); return b.ok && b.id === num(d[1], 0, 99); }));
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
     if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 7)], ws);
@@ -345,6 +407,7 @@ export class Room extends DurableObject {
     if (now - q.t > 1000) { q.t = now; q.n = 0; }
     this.rate.set(ws, q); if (++q.n > MAX_RATE) return ws.close(4008, 'rate');
     if (a.r === 'h') this.hAt = now;
+    if (m.startsWith('#F ')) return this.friend(ws, [...this.live('h'), ...this.live('g')].find((x) => this.sid(x.deserializeAttachment()) === m.slice(3, 20)));
     if (m.startsWith('#A ')) { if (!this.rank(a)) return; let d; try { d = JSON.parse(m.slice(3)); } catch { return; } if (!Array.isArray(d)) return; if (!a.adm || ['dep', 'undep'].includes(d[0])) await this.chief(ws, d[0], [...this.live('h'), ...this.live('g')].find((w) => this.sid(w.deserializeAttachment()) === d[1]), d[0] === 'unban' ? d[1] : d[2]); else await this.boss(ws, d[0], [...this.live('h'), ...this.live('g')].find((w) => this.sid(w.deserializeAttachment()) === d[1]), d[2]); return; }
     if (a.mute && m[0] !== '#') { let d; try { d = JSON.parse(a.r === 'g' ? m : m.slice(m.indexOf('\n') + 1)); } catch { return; } if (d && d.k === 'ch' && !(a.r === 'h' && d.f)) return this.tell(ws, ['mute', 1]); }
     if (a.r === 'g') { if (m[0] !== '#') { const h = this.host(); if (h) h.send(a.id + '\n' + m); } return; }
