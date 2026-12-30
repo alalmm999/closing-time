@@ -129,7 +129,7 @@ export class Room extends DurableObject {
   ranks() { const L = [...this.live('h'), ...this.live('g')], s = L.map((w) => w.deserializeAttachment()).filter((a) => a.adm).map((a) => this.sid(a)); for (const w of L) this.tell(w, ['adm', s, w.deserializeAttachment().adm]); }
   roll(ws) { this.tell(ws, ['list', this.crowd().map((w) => w.deserializeAttachment()).map((a) => [this.sid(a), a.mute ? 1 : 0, a.sc ? 1 : 0])]); }
   async boss(ws, act, t, nick) {
-    if (act === 'off') { const a = ws.deserializeAttachment(); a.adm = 0; ws.serializeAttachment(a); if (a.r === 'p') { this.all(['l', a.id], ws); this.all(['j', a.id, a.n, a.c, a.l, 0], ws); } else this.ranks(); return; }
+    if (act === 'off') { const a = ws.deserializeAttachment(); a.adm = 0; ws.serializeAttachment(a); if (a.r === 'p') { this.all(['l', a.id], ws, 1); this.all(['j', a.id, a.n, a.c, a.l, 0], ws, 1); } else this.ranks(); return; }
     if (act === 'list') return this.roll(ws); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const U = b.uid ? this.env.BOARD.getByName('u:' + b.uid) : null, n = nameOf(b.n || nick);
     if (act === 'warn') this.tell(t, ['warn']);
     if (act === 'mute' || act === 'unmute') { b.mute = act === 'mute' ? 1 : 0; t.serializeAttachment(b); this.tell(t, ['mute', b.mute]); if (U) await U.flag('mute', b.mute); }
@@ -140,12 +140,14 @@ export class Room extends DurableObject {
 
   /* ---- 노는 모드 (사람 40명) ---- 받은 것을 모아 0.4초마다 한 묶음으로 뿌린다 */
   pos = new Map(); dirty = new Set(); vote = new Map(); timer = 0;
-  all(d, no) { const t = typeof d === 'string' ? d : JSON.stringify(d); for (const w of this.live('p')) if (w !== no && w.deserializeAttachment().ok) try { w.send(t); } catch {} }
+  all(d, no, any) { const t = typeof d === 'string' ? d : JSON.stringify(d); for (const w of this.live('p')) if (w !== no && (any || w.deserializeAttachment().ok)) try { w.send(t); } catch {} }
   async plaza(req, tg) {
-    const L = this.live('p'); if (L.length >= PLAZA) return new Response('full', { status: 409 });
+    if (this.live('p').length >= PLAZA) return new Response('full', { status: 409 });
     const st = this.ctx.storage; let salt = await st.get('psalt'), ban = (await st.get('pban')) || [];
     if (!salt || Date.now() - salt[1] > 864e5) { salt = [crypto.randomUUID(), Date.now()]; ban = []; await st.put({ psalt: salt, pban: ban }); }
     const who = await hashIp(salt[0], req.headers.get('CF-Connecting-IP') || ''); if (req.headers.get('X-Adm') !== '1' && ban.some((b) => b[0] === who && b[1] > Date.now())) return this.reject(4003, 'ban');
+    // 여기부터 자리를 잡을 때까지 기다리는 일이 없어야 한다. 위에서 기다리는 사이 다른 사람이 들어왔을 수 있어 다시 센다
+    const L = this.live('p'); if (L.length >= PLAZA) return new Response('full', { status: 409 });
     const A = L.map((w) => w.deserializeAttachment()); if (A.filter((a) => a.who === who).length >= 15) return this.reject(4005, 'many');
     let id = 1; while (A.some((a) => a.id === id)) id++;
     const [c, s] = Object.values(new WebSocketPair()); this.ctx.acceptWebSocket(s, ['p']); const me = tagOf(req); s.serializeAttachment({ r: 'p', id, who, tg: tg ? 1 : 0, ...me });
@@ -211,7 +213,7 @@ export class Room extends DurableObject {
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 14) return ws.close(4008, 'rate');
     let d; try { d = JSON.parse(m); } catch { return; } if (!Array.isArray(d)) return;
     const f = (v, x, y) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(x, Math.min(y, v)) * 100) / 100 : 0; };
-    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws); if (a.tg) this.tagJoin(ws, a); return; }
+    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); return; }
     if (!a.ok) return;
     const p = this.pos.get(a.id) || a.p || [0, 0, 70, 0, 0, 0, -1, -1];
     if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); }
@@ -275,7 +277,7 @@ export class Room extends DurableObject {
     const a = ws.deserializeAttachment(); if (a.bye) return; try { ws.close(1000); } catch {} await this.left(ws, a);
   }
   async left(ws, a) {
-    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws); if (a.tg) this.tagLeft(a); return; }
+    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws, 1); if (a.tg) this.tagLeft(a); return; }
     if (a.r === 'g') { const h = this.host(); if (h) h.send('#out ' + a.id); } else if (!this.host()) await this.ctx.storage.setAlarm(Date.now() + GRACE);
   }
   async webSocketError(ws) { await this.webSocketClose(ws); }
