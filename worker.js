@@ -13,7 +13,7 @@ const hashIp = async (salt, ip) => [...new Uint8Array(await crypto.subtle.digest
 // 한 곳에서 너무 많이 두드리면 막는다 (방 번호 찍어 맞추기 방지)
 const tooMany = async (rl, key) => { try { return rl ? !(await rl.limit({ key })).success : false; } catch { return false; } };
 
-/* ---- 계정과 관리자 ---- 비번은 되돌릴 수 없게 바꿔서만 저장한다. 이메일, 전화번호, IP 는 저장하지 않는다 */
+/* ---- 계정과 관리자 ---- 비번은 되돌릴 수 없게 바꿔서만 저장한다. 이메일, 전화번호는 저장하지 않는다. IP 는 접속 기록에만 30일 둔다 */
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''), enc = (s) => new TextEncoder().encode(s), sha = async (s) => hex(await crypto.subtle.digest('SHA-256', enc(s))), rand = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
 const kdf = async (pw, salt) => hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc(salt), iterations: 100000 }, await crypto.subtle.importKey('raw', enc(pw), 'PBKDF2', false, ['deriveBits']), 256));
 const same = (a, b) => { if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
@@ -29,23 +29,35 @@ const OPEN = 0, shut = (code, why) => { const [c, s] = Object.values(new WebSock
 const badge = async (req, u, env) => { const id = idOf(u.searchParams.get('who')), p = u.searchParams.get('pass') || '', P = id && p.length === 48 ? await env.BOARD.getByName('u:' + id).usePass(p) : OPEN ? { adm: 0, mute: 0 } : null; if (!P) return null; const H = new Headers(req.headers); H.set('X-Uid', encodeURIComponent(id)); H.set('X-Adm', P.adm ? '1' : '0'); H.set('X-Mute', P.mute ? '1' : '0'); return new Request(req, { headers: H }); };
 const tagOf = (req) => ({ uid: decodeURIComponent(req.headers.get('X-Uid') || ''), adm: req.headers.get('X-Adm') === '1' ? 1 : 0, mute: req.headers.get('X-Mute') === '1' ? 1 : 0, at: Date.now() });
 
+/* ---- 접속 기록 (보안용) ---- IP, 나라, 통신사, 기기 종류만 30일 동안 적고 스스로 지운다. 관리자만 본다. 비번은 절대 적지 않는다 */
+const SK = ['site', 'game', 'inok', 'inbad', 'made', 'play', 'adok', 'adbad', 'odd'], KEEP = 30, DAY = 864e5, dayOf = (t) => new Date(t + 324e5).toISOString().slice(0, 10);
+// IPv6 는 한 집이 주소를 수없이 바꿀 수 있어 앞부분(/64)으로 묶는다
+const ipKey = (ip) => { ip = String(ip || '').toLowerCase().slice(0, 45); if (!ip.includes(':')) return /^[\d.]{7,15}$/.test(ip) ? ip : ''; const m = ip.match(/^::ffff:([\d.]+)$/); if (m) return m[1]; if (!/^[0-9a-f:]+$/.test(ip)) return ''; const [a, b] = ip.split('::'), A = a ? a.split(':') : [], B = b ? b.split(':') : [], L = b === undefined ? A : [...A, ...Array(Math.max(0, 8 - A.length - B.length)).fill('0'), ...B]; return L.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64'; };
+const devOf = (s) => { s = String(s || ''); return /bot|crawl|spider|curl|wget|python|scan|http-client|go-http/i.test(s) ? '로봇' : /android/i.test(s) ? '안드로이드' : /iphone|ipad/i.test(s) ? '아이폰' : /windows/i.test(s) ? '윈도우' : /mac os/i.test(s) ? '맥' : /linux/i.test(s) ? '리눅스' : '모름'; };
+const secOf = (req, env) => { const ip = req.headers.get('CF-Connecting-IP') || '', S = () => env.BOARD.getByName('sec'), i = { c: String(req.cf?.country || '').slice(0, 2), o: String(req.cf?.asOrganization || '').slice(0, 40), d: devOf(req.headers.get('User-Agent')) }; return { no: async () => { try { return await S().shutOut(ip); } catch { return 0; } }, hit: async (k, id) => { try { return await S().hit(ip, k, id || '', i); } catch { return 0; } } }; };
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const u = new URL(req.url), o = req.headers.get('Origin') || '', ok = String(env.ORIGINS || '').split(',').map((s) => s.trim()).includes(o);
     const H = { 'Access-Control-Allow-Origin': ok ? o : 'null', 'Vary': 'Origin', 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }, ip = req.headers.get('CF-Connecting-IP') || '';
+    const sec = secOf(req, env), log = (k, id) => ctx.waitUntil(sec.hit(k, id)), odd = async () => { if (!['/favicon.ico', '/robots.txt'].includes(u.pathname) && !await tooMany(env.RL_LIST, 'odd|' + ip)) await sec.hit('odd', u.pathname.slice(0, 40)); };
     if (u.pathname === '/') return new Response('폐장 시간 서버가 켜져 있어요.', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     if (u.pathname === '/rooms' && (!ok || await tooMany(env.RL_LIST, ip))) return new Response('[]', { status: ok ? 429 : 403, headers: H });
     if (u.pathname === '/rooms') return new Response(JSON.stringify(await env.BOARD.getByName('main').list()), { headers: H });
+    // 사이트에 들어왔다는 신호. 아무 내용도 받지 않는다
+    if (u.pathname === '/hi') { if (!ok || req.method !== 'POST') return new Response('{}', { status: 403, headers: H }); if (!await tooMany(env.RL_LIST, 'hi|' + ip)) log(u.searchParams.get('s') === '2' ? 'game' : 'site'); return new Response('{}', { headers: H }); }
     // 계정, 관리자. 글은 전부 본문으로만 받는다 (주소에 비번이 남지 않게)
     if (u.pathname === '/acct' || u.pathname === '/admin') {
-      const out = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: H }); if (!ok) return out({ e: 'no' }, 403); if (req.method !== 'POST') return out({ e: 'no' }, 405);
+      const out = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: H }); if (!ok) { ctx.waitUntil(odd()); return out({ e: 'no' }, 403); } if (req.method !== 'POST') return out({ e: 'no' }, 405);
       let b; try { if (Number(req.headers.get('Content-Length') || 0) > 200000) return out({ e: 'big' }); const t = await req.text(); if (t.length > 60000) return out({ e: 'big' }); b = JSON.parse(t); } catch { return out({ e: 'no' }, 400); } if (!b || typeof b !== 'object') return out({ e: 'no' }, 400);
       const B = (n) => env.BOARD.getByName(n);
-      if (u.pathname === '/admin') { if (await tooMany(env.RL_JOIN, 'adm|' + ip)) return out({ e: 'slow' }); const me = idOf(b.id), uid = me && await B('u:' + me).uidOf(b.t); if (!uid) return out({ e: 'login' }); return out(await B('admin').admin({ a: b.a, pw: b.pw, nw: b.nw, k: b.k, who: b.who, id: me, uid }, ip)); }
+      if (u.pathname === '/admin') { if (await tooMany(env.RL_JOIN, 'adm|' + ip)) return out({ e: 'slow' }); if (await sec.no()) return out({ e: 'shut' }); const me = idOf(b.id), uid = me && await B('u:' + me).uidOf(b.t); if (!uid) return out({ e: 'login' }); if (['sec', 'block', 'unblock', 'wipe'].includes(b.a)) { const c = await B('admin').admin({ a: 'chk', k: b.k, id: me, uid }, ip); if (!c.ok) { log('adbad', me); return out(c); } return out(await B('sec').secDo({ a: b.a, who: b.who, n: b.n, d: b.d }, ip)); }
+        const R = await B('admin').admin({ a: b.a, pw: b.pw, nw: b.nw, k: b.k, who: b.who, id: me, uid }, ip); if (b.a === 'in') log(R.ok ? 'adok' : 'adbad', me); else if (R.e === 'bad' || R.e === 'slow') log('adbad', me); return out(R); }
       const id = idOf(b.id); if (!id) return out({ e: 'id' }); if (!['new', 'in', 'load', 'save', 'out', 'pw', 'del', 'reset', 'pass'].includes(b.a)) return out({ e: 'no' }, 400);
       if (await tooMany(env.RL_JOIN, b.a === 'save' || b.a === 'load' || b.a === 'out' || b.a === 'pass' ? 'sv|' + id + '|' + ip : 'ac|' + ip)) return out({ e: 'slow' });
+      if (['new', 'in', 'reset', 'pass'].includes(b.a) && await sec.no()) return out({ e: 'shut' });
       if (b.a === 'new') { const e = pwBad(b.pw, id); if (e) return out({ e }); if ((await B('u:' + id).acct({ a: 'has', id })).has) return out({ e: 'taken' }); if (!await B('signup').slot(ip)) return out({ e: 'many' }); }
-      return out(await B('u:' + id).acct({ ...b, id }, ip));
+      const R = await B('u:' + id).acct({ ...b, id }, ip); if (b.a === 'in' || b.a === 'reset') log(R.ok ? 'inok' : 'inbad', id); if (b.a === 'new' && R.ok) log('made', id); if (b.a === 'pass' && R.ok) log('play', id); return out(R);
     }
     // 노는 모드: 40명이 차면 다음 공원으로 보낸다
     if (u.pathname === '/plaza' || u.pathname === '/tag') {
@@ -57,7 +69,7 @@ export default {
       return new Response('자리가 없다', { status: 503 });
     }
     const m = u.pathname.match(/^\/room\/(\d{5})$/);
-    if (!m) return new Response('없는 주소', { status: 404 });
+    if (!m) { ctx.waitUntil(odd()); return new Response('없는 주소', { status: 404 }); }
     if (!ok) return new Response('허락되지 않은 사이트', { status: 403 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('웹소켓만', { status: 426 });
     if (await tooMany(env.RL_JOIN, ip)) return new Response('잠깐 뒤에 다시', { status: 429 });
@@ -95,6 +107,32 @@ export class Board extends DurableObject {
     if (a === 'out') { const h = await sha(b.t); await st.put('tok', ((await st.get('tok')) || []).filter((x) => x[0] !== h)); return { ok: 1 }; }
     if (a === 'pw' || a === 'del') { const e = a === 'pw' && pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (a === 'del') { await this.env.BOARD.getByName('admin').gone(id, A.uid); await st.deleteAll(); return { ok: 1 }; } const s = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
     return { e: 'no' };
+  }
+  /* ---- 접속 기록 ---- 'sec' 이라는 물건 하나만 쓴다 */
+  sq = null; blk = new Map(); thr = new Map();
+  async secUp() { if (this.sq) return this.sq; const q = this.ctx.storage.sql; q.exec('CREATE TABLE IF NOT EXISTS hits(d TEXT,k TEXT,c TEXT,o TEXT,dv TEXT,f INTEGER,l INTEGER,ids TEXT,' + SK.map((x) => x + ' INTEGER DEFAULT 0').join(',') + ',PRIMARY KEY(d,k))'); q.exec('CREATE TABLE IF NOT EXISTS ev(n INTEGER PRIMARY KEY AUTOINCREMENT,t INTEGER,k TEXT,w TEXT,id TEXT)'); q.exec('CREATE TABLE IF NOT EXISTS blk(k TEXT PRIMARY KEY,u INTEGER,t INTEGER)'); this.blk = new Map(q.exec('SELECT k,u FROM blk').toArray().map((x) => [x.k, x.u])); if (!await this.ctx.storage.getAlarm()) await this.ctx.storage.setAlarm(Date.now() + DAY); return this.sq = q; }
+  secCut() { const q = this.sq, now = Date.now(); q.exec('DELETE FROM hits WHERE d<=?', dayOf(now - KEEP * DAY)); q.exec('DELETE FROM ev WHERE t<?', now - KEEP * DAY); q.exec('DELETE FROM ev WHERE n<=(SELECT MAX(n) FROM ev)-3000'); q.exec('DELETE FROM blk WHERE u<?', now); for (const [k, u] of this.blk) if (u < now) this.blk.delete(k); }
+  async alarm() { await this.secUp(); this.secCut(); await this.ctx.storage.setAlarm(Date.now() + DAY); }
+  async shutOut(ip) { await this.secUp(); const k = ipKey(ip); return k && (this.blk.get(k) || 0) > Date.now() ? 1 : 0; }
+  async hit(ip, w, id, i) {
+    const q = await this.secUp(), k = ipKey(ip), now = Date.now(); if (!k || !SK.includes(w)) return 0; const no = (this.blk.get(k) || 0) > now ? 1 : 0;
+    // 같은 곳에서 1분에 20번 넘게 오는 건 더 적지 않는다 (기록으로 서버를 지치게 하는 것 방지)
+    if (this.thr.size > 5000) this.thr.clear(); const tk = k + w, h = this.thr.get(tk) || [0, now + 6e4]; if (h[1] < now) { h[0] = 0; h[1] = now + 6e4; } h[0]++; this.thr.set(tk, h); if (h[0] > 20) return no;
+    const d = dayOf(now), r = q.exec('SELECT ids FROM hits WHERE d=? AND k=?', d, k).toArray()[0]; if (!r && q.exec('SELECT COUNT(*) AS n FROM hits WHERE d=?', d).one().n >= 5000) return no;
+    const L = r ? JSON.parse(r.ids) : [], ok = ['inok', 'made', 'adok'].includes(w); if (ok && id && !L.includes(id) && L.length < 12) L.push(id);
+    if (!r) q.exec('INSERT INTO hits(d,k,c,o,dv,f,l,ids,' + w + ') VALUES(?,?,?,?,?,?,?,?,1)', d, k, i.c, i.o, i.d, now, now, JSON.stringify(L)); else q.exec('UPDATE hits SET ' + w + '=' + w + '+1,l=?,ids=?,dv=? WHERE d=? AND k=?', now, JSON.stringify(L), i.d, d, k);
+    if (['inbad', 'adok', 'adbad', 'odd'].includes(w)) q.exec('INSERT INTO ev(t,k,w,id) VALUES(?,?,?,?)', now, k, w, id); return no;
+  }
+  /* 관리자인지는 부르기 전에 이미 확인했다 */
+  async secDo(b, ip) {
+    const q = await this.secUp(), now = Date.now(), me = ipKey(ip); this.secCut();
+    if (b.a === 'block') { const k = String(b.who || ''), n = [1, 7, 30].includes(b.n) ? b.n : 1; if (!k || ipKey(k.replace('/64', '')) !== k) return { e: 'no' }; if (k === me) return { e: 'me' }; if (this.blk.size >= 2000) return { e: 'big' }; const u = now + n * DAY; q.exec('INSERT OR REPLACE INTO blk(k,u,t) VALUES(?,?,?)', k, u, now); this.blk.set(k, u); }
+    if (b.a === 'unblock') { const k = String(b.who || ''); q.exec('DELETE FROM blk WHERE k=?', k); this.blk.delete(k); }
+    if (b.a === 'wipe') { q.exec('DELETE FROM hits'); q.exec('DELETE FROM ev'); }
+    const from = dayOf(now - ([1, 7, 30].includes(b.d) ? b.d - 1 : 0) * DAY), l = q.exec('SELECT k,c,o,dv,ids,f,l,' + SK.join(',') + ' FROM hits WHERE d>=? ORDER BY l DESC LIMIT 20000', from).toArray(), M = new Map();
+    for (const r of l) { const m = M.get(r.k); if (!m) { M.set(r.k, { ...r, ids: JSON.parse(r.ids) }); continue; } m.f = Math.min(m.f, r.f); for (const x of SK) m[x] += r[x]; m.ids = [...new Set([...m.ids, ...JSON.parse(r.ids)])].slice(0, 12); }
+    const bad = (m) => m.adbad * 20 + m.inbad * 3 + m.odd, A = [...M.values()], sum = { ip: A.length }; for (const x of SK) sum[x] = A.reduce((s, m) => s + m[x], 0); A.sort((x, y) => bad(y) - bad(x) || y.l - x.l);
+    return { ok: 1, me, sum, l: A.slice(0, 300), ev: q.exec('SELECT t,k,w,id FROM ev WHERE t>=? ORDER BY n DESC LIMIT 100', now - ([1, 7, 30].includes(b.d) ? b.d : 1) * DAY).toArray(), b: [...this.blk].map(([k, u]) => [k, u]).sort((x, y) => y[1] - x[1]) };
   }
   async usePass(p) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || A.ban || (A.kick || 0) > Date.now()) return null; const h = await sha(p), L = (await st.get('pass')) || [], e = L.find((x) => x[1] > Date.now() && same(x[0], h)); if (!e) return null; await st.put('pass', L.filter((x) => x !== e)); return { adm: e[2], mute: A.mute ? 1 : 0 }; }
   async uidOf(t) { const A = await this.ctx.storage.get('acct'); return A && !A.ban && await this.valid(t) ? A.uid : null; }
@@ -221,7 +259,7 @@ export class Room extends DurableObject {
     if (d[0] === 'A') { if (!a.adm) return; const t = typeof d[2] === 'string' && d[2][0] === 'm' ? this.said.get(num(d[2].slice(1), 0, 1e9)) : num(d[2], 0, 99); return this.boss(ws, d[1], this.live('p').find((x) => x.deserializeAttachment().id === t)); }
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
-    if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 5)], ws);
+    if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 6)], ws);
     if (a.tg && this.tagMsg(ws, a, d, now, p)) return;
     if (d[0] === 'X' && a.tg) { const i = this.said.get(num(d[1], 0, 1e9)); if (!i) return; d = ['x', i]; }
     if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
