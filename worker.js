@@ -288,9 +288,11 @@ export class Room extends DurableObject {
   }
   /* 4인용 자전거 열 대. 빈자리인지, 가까이 있는지는 여기서 정한다 */
   bks = null;
-  async bkLoad() { if (this.bks) return; const z = await this.ctx.storage.get('bk'); if (this.bks) return; this.bks = Array.from({ length: 10 }, (_, i) => ({ p: Array.isArray(z) && z[i] ? z[i] : null, s: [0, 0, 0, 0] })); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.bk && !b.bye && this.bks[b.bk[0]]) this.bks[b.bk[0]].s[b.bk[1]] = b.id; } }
+  async bkLoad() { if (this.bks) return; const z = await this.ctx.storage.get('bk2'); if (this.bks) return; this.bks = Array.from({ length: 10 }, (_, i) => ({ p: Array.isArray(z) && z[i] ? z[i] : null, s: [0, 0, 0, 0] })); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.bk && !b.bye && this.bks[b.bk[0]]) this.bks[b.bk[0]].s[b.bk[1]] = b.id; } }
   bkRow(i) { const b = this.bks[i]; return ['bk', i, ...(b.p || [null, null, null]), ...b.s]; }
-  bkFree(a, d, p) { const o = a.bk; if (!o || !this.bks) return; a.bk = null; const b = this.bks[o[0]]; if (b.s[o[1]] === a.id) b.s[o[1]] = 0; if (o[1] === 0) { const q = d ? d.slice(3, 6).map(Number) : [], ok = q.length === 3 && q.every(Number.isFinite) && Math.hypot(q[0] - p[0], q[1] - p[2]) < 6; b.p = (ok ? q : [p[0], p[2], p[3]]).map((v) => Math.round(v * 100) / 100); this.ctx.storage.put('bk', this.bks.map((x) => x.p)); } this.all(this.bkRow(o[0])); }
+  bkFree(a, d, p) { const o = a.bk; if (!o || !this.bks) return; a.bk = null; const b = this.bks[o[0]]; if (b.s[o[1]] === a.id) b.s[o[1]] = 0; if (o[1] === 0) { const q = d ? d.slice(3, 6).map(Number) : [], ok = q.length === 3 && q.every(Number.isFinite) && Math.hypot(q[0] - p[0], q[1] - p[2]) < 6; b.p = (ok ? q : [p[0], p[2], p[3]]).map((v) => Math.round(v * 100) / 100); this.ctx.storage.put('bk2', this.bks.map((x) => x.p)); } this.all(this.bkRow(o[0])); }
+  /* 60초 동안 아무도 안 타면 대여소로 돌아간다 */
+  bkBack(now) { if (!this.bks || now < (this.bkN || 0)) return; this.bkN = now + 5000; let c = 0; this.bks.forEach((b, i) => { if (!b.p || b.s.some(Boolean)) { b.at = 0; return; } if (!b.at) { b.at = now; return; } if (now - b.at > 60000) { b.p = null; b.at = 0; c = 1; this.all(this.bkRow(i)); } }); if (c) this.ctx.storage.put('bk2', this.bks.map((x) => x.p)); }
   async bike(ws, a, d, now, p) { await this.bkLoad(); if (d[1] === -1) { if (a.bk) { this.bkFree(a, d, p); ws.serializeAttachment(a); } return; } const i = num(d[1], 0, 9), k = num(d[2], 0, 3), b = this.bks[i]; if (now < (this.bt.get(a.id) || 0) || b.s[k]) return; const dr = b.s[0] && this.pos.get(b.s[0]), q = dr ? [dr[0], dr[2]] : b.p; if (q && Math.hypot(q[0] - p[0], q[1] - p[2]) > 7 || p[5] & 1 || p[6] >= 0) return; this.bt.set(a.id, now + 400); if (a.bk) this.bkFree(a, null, p); b.s[k] = a.id; a.bk = [i, k]; ws.serializeAttachment(a); this.all(this.bkRow(i)); }
   bt = new Map();
   async plazaMsg(ws, a, m) {
@@ -307,7 +309,7 @@ export class Room extends DurableObject {
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
     if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 7)], ws);
-    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; if (!a.tg && d[0] === 'bk') return this.bike(ws, a, d, now, p); if (!a.tg && (this.crowd2(ws, a, d, now) || this.fight(ws, a, d, now, p))) return;
+    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; this.bkBack(now); if (!a.tg && d[0] === 'bk') return this.bike(ws, a, d, now, p); if (!a.tg && (this.crowd2(ws, a, d, now) || this.fight(ws, a, d, now, p))) return;
     if (d[0] === 'X' && a.tg) { const i = this.said.get(num(d[1], 0, 1e9)); if (!i) return; d = ['x', i]; }
     if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
   }
