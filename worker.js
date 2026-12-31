@@ -214,6 +214,100 @@ export class Board extends DurableObject {
 }
 
 // 방 하나. 방장(h) 한 명과 손님(g) 여럿
+/* ================= 야차룰: 싸움 규칙 ================= 서버와 휴대폰이 똑같이 쓴다
+   기술: [이름, 갈래, 데미지, 체력소모, 준비 ms, 뒷빈틈 ms, 거리 m, 동작, 그 밖] 갈래: p 주먹 k 발차기 t 넘기기 g 바닥 d 방어 */
+const YK = (() => {
+  const POS = ['클린치', '가드', '하프 가드', '사이드', '마운트', '백'], Mv = [
+    ['잽', 'p', 5, 4, 260, 260, 1.6, 'jab', { h: 'H' }], ['원투', 'p', 9, 8, 330, 420, 1.65, 'one2', { h: 'H' }], ['크로스', 'p', 9, 8, 380, 400, 1.7, 'cross', { h: 'H' }], ['훅', 'p', 10, 9, 400, 430, 1.45, 'hook', { h: 'H' }], ['어퍼컷', 'p', 11, 10, 430, 480, 1.35, 'upper', { h: 'H', kd: .12 }],
+    ['오버핸드', 'p', 14, 13, 560, 600, 1.7, 'over', { h: 'H', kd: .2 }], ['바디샷', 'p', 9, 8, 390, 400, 1.45, 'body', { h: 'B', tire: 12 }], ['슈퍼맨 펀치', 'p', 14, 15, 600, 650, 2.9, 'super', { h: 'H', go: 1.5, kd: .15 }], ['백스핀 블로', 'p', 15, 15, 640, 680, 1.7, 'spinfist', { h: 'H', kd: .22 }], ['엘보', 'p', 11, 9, 340, 420, 1.15, 'elbow', { h: 'H', cl: 1 }],
+    ['스피닝 엘보', 'p', 16, 16, 620, 700, 1.3, 'spinelbow', { h: 'H', kd: .25 }], ['더블 잽', 'p', 8, 7, 320, 360, 1.65, 'jab2', { h: 'H' }], ['잽 훅', 'p', 11, 10, 420, 480, 1.55, 'jabhook', { h: 'H' }], ['원투 훅', 'p', 14, 14, 520, 620, 1.6, 'one2hook', { h: 'H', kd: .1 }], ['눈 찌르기', 'p', 4, 8, 360, 600, 1.4, 'poke', { h: 'H', fx: 'eye', cl: 1 }],
+    ['눈 가격', 'p', 8, 11, 420, 560, 1.45, 'palm', { h: 'H', fx: 'eye' }], ['할퀴기', 'p', 5, 5, 280, 320, 1.25, 'scratch', { h: 'H', fx: 'bleed', cl: 1 }], ['머리채 뜯기', 'p', 6, 7, 380, 420, 1.1, 'pull', { h: 'H', st: 500, cl: 1 }], ['박치기', 'p', 12, 9, 360, 560, 1, 'head', { h: 'H', cl: 1, self: 3 }], ['해머 블로', 'p', 10, 9, 420, 440, 1.4, 'hammer', { h: 'H' }],
+    ['로우킥', 'k', 7, 6, 340, 400, 1.9, 'low', { h: 'L', fx: 'leg' }], ['카프킥', 'k', 8, 7, 330, 420, 1.9, 'calf', { h: 'L', fx: 'leg2' }], ['안쪽 로우킥', 'k', 6, 5, 300, 360, 1.8, 'inlow', { h: 'L', fx: 'leg' }], ['미들킥', 'k', 12, 11, 460, 520, 2, 'mid', { h: 'B', tire: 10 }], ['하이킥', 'k', 18, 16, 580, 700, 2, 'high', { h: 'H', kd: .35 }],
+    ['딥킥', 'k', 7, 8, 380, 420, 2.2, 'teep', { h: 'B', kb: 6.5 }], ['앞차기', 'k', 10, 9, 400, 460, 2, 'front', { h: 'B', kb: 3 }], ['사이드킥', 'k', 12, 12, 480, 560, 2.2, 'side', { h: 'B', kb: 7.5 }], ['오블리크 킥', 'k', 8, 7, 340, 440, 1.9, 'oblique', { h: 'L', fx: 'leg2', st: 250 }], ['뒤차기', 'k', 16, 15, 620, 700, 2.2, 'back', { h: 'B', kb: 9, tire: 14 }],
+    ['뒤돌려차기', 'k', 20, 19, 720, 820, 2.1, 'spinheel', { h: 'H', kd: .4 }], ['찍어 차기', 'k', 15, 15, 640, 720, 1.9, 'axe', { h: 'H', kd: .2 }], ['물음표 킥', 'k', 16, 15, 600, 660, 1.95, 'question', { h: 'H', kd: .25, tricky: 1 }], ['니킥', 'k', 12, 10, 380, 460, 1.15, 'knee', { h: 'B', cl: 1, tire: 8 }], ['플라잉 니', 'k', 20, 20, 640, 820, 2.8, 'flyknee', { h: 'H', go: 1.6, kd: .4, kb: 5 }],
+    ['고환 차기', 'k', 9, 12, 480, 800, 1.7, 'nut', { h: 'B', st: 1300, tire: 25 }], ['발 밟기', 'k', 4, 4, 240, 300, 1, 'stomp', { h: 'L', st: 350, cl: 1 }],
+    ['더블렉', 't', 5, 14, 480, 700, 2.3, 'shoot', { to: 1, go: 1, p: .62 }], ['싱글렉', 't', 4, 11, 420, 600, 2, 'shoot1', { to: 2, go: .7, p: .56 }], ['앵클픽', 't', 3, 9, 380, 560, 1.7, 'ankle', { to: 1, p: .5 }], ['바디락', 't', 5, 13, 460, 600, 1.2, 'lock', { to: 4, cl: 1, p: .5 }], ['업어치기', 't', 13, 17, 560, 700, 1.15, 'seoi', { to: 3, cl: 1, p: .52 }],
+    ['빗당겨치기', 't', 11, 15, 520, 660, 1.2, 'taio', { to: 3, cl: 1, p: .54 }], ['허벅다리걸기', 't', 14, 18, 580, 720, 1.15, 'uchi', { to: 4, cl: 1, p: .46 }], ['밭다리걸기', 't', 11, 14, 480, 620, 1.2, 'osoto', { to: 3, cl: 1, p: .55 }], ['안다리걸기', 't', 8, 11, 440, 560, 1.2, 'ouchi', { to: 1, cl: 1, p: .6 }], ['배대뒤치기', 't', 10, 14, 560, 640, 1.2, 'tomoe', { to: -1, cl: 1, p: .52, kb: 10 }],
+    ['수플렉스', 't', 18, 22, 660, 800, 1.1, 'suplex', { to: 3, cl: 1, p: .42 }], ['암 드래그', 't', 2, 8, 380, 460, 1.2, 'drag', { to: 5, cl: 1, p: .42 }], ['클린치', 't', 0, 6, 300, 380, 1.5, 'clinch', { to: 0, p: .78 }], ['밀치기', 't', 2, 8, 300, 420, 1.6, 'push', { to: -1, cl: 1, p: .9, kb: 9 }], ['난간 던지기', 't', 6, 18, 560, 700, 1.2, 'hurl', { to: -1, cl: 1, p: .55, kb: 13 }], ['플라잉 암바', 't', 4, 20, 620, 900, 1.3, 'flyarm', { to: 1, cl: 1, p: .4, bot: 1, sub: '암바' }],
+    /* 위에서: at = 가능한 자세, r: 1 위 0 아래 2 둘 다 */
+    ['파운딩', 'g', 8, 7, 360, 380, 0, 'gnp', { at: [1, 2, 3, 4, 5], r: 1 }], ['그라운드 엘보', 'g', 10, 9, 420, 440, 0, 'gelb', { at: [1, 2, 3, 4], r: 1 }], ['해머피스트', 'g', 6, 5, 280, 320, 0, 'gham', { at: [1, 2, 3, 4, 5], r: 1 }],
+    ['니컷 패스', 'g', 0, 10, 700, 400, 0, 'pass', { at: [1, 2], r: 1, to: 3, p: .5 }], ['토리안도 패스', 'g', 0, 11, 620, 420, 0, 'pass', { at: [1], r: 1, to: 3, p: .46 }], ['스택 패스', 'g', 2, 12, 760, 420, 0, 'pass', { at: [1], r: 1, to: 3, p: .54 }], ['하프 패스', 'g', 0, 9, 640, 380, 0, 'pass', { at: [2], r: 1, to: 3, p: .56 }],
+    ['마운트 타기', 'g', 0, 9, 640, 380, 0, 'pass', { at: [3, 2], r: 1, to: 4, p: .52 }], ['백 잡기', 'g', 0, 10, 700, 400, 0, 'pass', { at: [3, 4], r: 1, to: 5, p: .46 }], ['곁누르기', 'g', 3, 8, 600, 380, 0, 'kesa', { at: [3, 4], r: 1, to: 3, p: .7, tire: 22 }], ['떨어져 일어나기', 'g', 0, 6, 520, 300, 0, 'up', { at: [0, 1, 2, 3, 4, 5], r: 1, to: -1, p: .95 }],
+    ['리어네이키드 초크', 'g', 0, 14, 720, 700, 0, 'rnc', { at: [5], r: 1, sub: 8.5, p: .6 }], ['트라이앵글 초크', 'g', 0, 14, 760, 700, 0, 'tri', { at: [1], r: 0, sub: 6.5, p: .48 }], ['암바', 'g', 0, 14, 700, 700, 0, 'arm', { at: [1, 4, 3], r: 2, sub: 7, p: .48, only: { 1: 0, 4: 1, 3: 1 } }], ['기무라', 'g', 0, 12, 700, 640, 0, 'kim', { at: [1, 2, 3], r: 2, sub: 5.5, p: .5 }], ['아메리카나', 'g', 0, 11, 680, 620, 0, 'kim', { at: [3, 4], r: 1, sub: 5.5, p: .52 }],
+    ['깃초크', 'g', 0, 11, 700, 620, 0, 'collar', { at: [1, 4, 5], r: 2, sub: 5.5, p: .5, only: { 1: 0, 4: 1, 5: 1 } }], ['길로틴 초크', 'g', 0, 13, 640, 680, 0, 'guil', { at: [0, 1, 2], r: 2, sub: 7, p: .46, only: { 1: 0, 2: 0 } }], ['오모플라타', 'g', 0, 13, 800, 680, 0, 'omo', { at: [1], r: 0, sub: 5, p: .46 }], ['에제키엘 초크', 'g', 0, 11, 660, 620, 0, 'collar', { at: [1, 4], r: 1, sub: 5.5, p: .48 }], ['니바', 'g', 0, 14, 760, 760, 0, 'kbar', { at: [1, 2], r: 2, sub: 7, p: .42 }],
+    ['힐훅', 'g', 0, 14, 740, 800, 0, 'kbar', { at: [1, 2], r: 2, sub: 8, p: .36 }], ['앵클락', 'g', 0, 11, 700, 700, 0, 'kbar', { at: [1], r: 1, sub: 5, p: .46 }], ['다스 초크', 'g', 0, 13, 720, 680, 0, 'guil', { at: [2, 3], r: 1, sub: 6.5, p: .44 }], ['암트라이앵글', 'g', 0, 13, 740, 680, 0, 'collar', { at: [3, 4], r: 1, sub: 6.5, p: .46 }], ['고고플라타', 'g', 0, 16, 840, 760, 0, 'tri', { at: [1], r: 0, sub: 7.5, p: .36 }],
+    ['시저 스윕', 'g', 0, 10, 680, 420, 0, 'sweep', { at: [1], r: 0, to: 4, flip: 1, p: .46 }], ['버터플라이 스윕', 'g', 0, 11, 700, 420, 0, 'sweep', { at: [1, 2], r: 0, to: 3, flip: 1, p: .46 }], ['힙범프 스윕', 'g', 0, 10, 620, 420, 0, 'sweep', { at: [1], r: 0, to: 4, flip: 1, p: .42 }], ['우파', 'g', 0, 12, 620, 440, 0, 'upa', { at: [4], r: 0, to: 1, flip: 1, p: .44 }], ['새우 빼기', 'g', 0, 8, 560, 380, 0, 'shrimp', { at: [2, 3, 4, 5], r: 0, to: 1, p: .5 }], ['업킥', 'g', 9, 8, 420, 460, 0, 'upkick', { at: [1], r: 0, away: .3 }], ['기술적 일어서기', 'g', 0, 9, 640, 360, 0, 'up', { at: [1, 2, 5], r: 0, to: -1, p: .48 }],
+    /* 방어: on = 버티는 ms, no = 막는 것 */
+    ['가드', 'd', 0, 3, 0, 250, 0, 'guard', { on: 1000 }], ['패링', 'd', 0, 4, 0, 350, 0, 'parry', { on: 450 }], ['위빙', 'd', 0, 5, 0, 300, 0, 'weave', { on: 480 }], ['슬립', 'd', 0, 4, 0, 260, 0, 'slip', { on: 400 }], ['더킹', 'd', 0, 5, 0, 300, 0, 'duck', { on: 480 }], ['백스텝', 'd', 0, 5, 0, 300, 0, 'stepb', { on: 420, kb: 5 }], ['로우킥 체크', 'd', 0, 4, 0, 300, 0, 'check', { on: 650 }],
+    ['스프롤', 'd', 0, 7, 0, 350, 0, 'sprawl', { on: 800 }], ['언더훅', 'd', 0, 5, 0, 300, 0, 'under', { on: 950 }], ['숄더 롤', 'd', 0, 4, 0, 280, 0, 'roll', { on: 620 }], ['카운터', 'd', 0, 8, 0, 550, 0, 'counter', { on: 420 }], ['페인트', 'd', 0, 3, 0, 200, 0, 'feint', { on: 260 }], ['숨 고르기', 'd', 0, 0, 0, 900, 0, 'breath', { on: 900 }], ['버티기', 'd', 0, 4, 0, 250, 0, 'base', { on: 950, g: 1 }],
+  ];
+  const ix = {}; Mv.forEach((m, i) => { ix[m[0]] = i; }); const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+  /* 지금 자세에서 쓸 수 있나. pos: -1 서 있음, 0~5 엉킴 */
+  const can = (i, pos, top, down) => { const m = Mv[i]; if (!m) return false; const o = m[8]; if (m[1] === 'd') return o.g ? pos > 0 : pos < 0 || pos === 0 && ['가드', '언더훅', '숨 고르기'].includes(m[0]); if (m[1] === 'g') { if (pos < 0) return false; if (!o.at.includes(pos)) return false; if (pos === 0) return true; if (o.only && o.only[pos] !== undefined) return o.only[pos] === (top ? 1 : 0); return o.r === 2 || o.r === (top ? 1 : 0); } if (pos < 0) return true; return pos === 0 && !!o.cl; };
+  /* 한 판. h.pos(id) → [x, y, z], h.send(배열), h.now() , h.rnd() */
+  class Match {
+    constructor(id, A, B, bet, h, sec) { this.id = id; this.T = [A, B]; this.bet = bet; this.h = h; this.F = new Map(); this.end = 0; this.t0 = h.now() + 4000; this.t1 = this.t0 + sec * 1000; this.lt = 0; this.ls = 0; A.forEach((i) => this.add(i, 0)); B.forEach((i) => this.add(i, 1)); this.t = h.now(); }
+    add(i, t) { this.F.set(i, { id: i, t, hp: 100, st: 100, leg: 0, eye: 0, stun: 0, down: 0, cd: 0, d: -1, dT: 0, dS: 0, act: null, g: null, ko: 0, cnt: 0, fb: 0, far: 0, tap: 0, hy: [], bl: 0 }); }
+    s(a) { this.h.send(['Y', ...a]); }
+    foes(f) { return [...this.F.values()].filter((q) => q.t !== f.t && !q.ko); }
+    dist(a, b) { const p = this.h.pos(a.id), q = this.h.pos(b.id); return !p || !q || Math.abs(p[1] - q[1]) > 2 ? 99 : Math.hypot(p[0] - q[0], p[2] - q[2]); }
+    near(f, R) { let b = null, bd = R; for (const q of this.foes(f)) { const d = this.dist(f, q); if (d < bd) { bd = d; b = q; } } return b; }
+    pos(f) { return f.g ? f.g.pos : -1; } top(f) { return !!f.g && f.g.a === f; }
+    /* 기술 쓰기 */
+    act(id, i, tg) { const now = this.h.now(), f = this.F.get(id), m = Mv[i]; if (!f || !m || this.end || now < this.t0 || f.ko || f.cd > now || f.stun > now || f.act) return 'wait'; const o = m[8], pos = this.pos(f); if (f.g && f.g.sub) return 'sub';
+      const e = f.g ? (this.top(f) ? f.g.b : f.g.a) : (() => { const q = this.F.get(tg); return q && q.t !== f.t && !q.ko ? q : this.near(f, 6); })();
+      const jump = m[0] === '파운딩' && !f.g && e && e.down > now && !e.g && this.dist(f, e) < 2.2; if (!jump && !can(i, pos, this.top(f))) return 'pos'; if (f.st < m[3] * .7) return 'tired'; if (f.down > now) return 'wait'; if (f.fight) return 'wait';
+      f.st = Math.max(0, f.st - m[3]);
+      if (m[1] === 'd') { f.d = i; f.dS = now; f.dT = now + o.on; f.cd = now + o.on * .55 + m[5]; if (m[0] === '페인트') f.fb = now + 1100; this.s(['m', id, i, 0, o.on]); return 'ok'; }
+      f.act = { i, t: now + m[4], e: e ? e.id : 0, jump }; f.cd = now + m[4] + m[5]; f.d = -1; f.dT = 0; this.s(['m', id, i, e ? e.id : 0, m[4]]); return 'ok'; }
+    dn(q, now, ...n) { return q.dT > now && q.d >= 0 && n.includes(Mv[q.d][0]); }
+    link(a, b, pos) { const p = this.h.pos(b.id) || [0, 0, 0], q = this.h.pos(a.id) || p, w = Math.atan2(p[0] - q[0], p[2] - q[2]); for (const f of [a, b]) { f.act = null; f.d = -1; f.dT = 0; f.down = 0; } const g = a.g && a.g === b.g ? a.g : { x: p[0], z: p[2], w }; g.a = a; g.b = b; g.pos = pos; g.sub = null; a.g = b.g = g; const now = this.h.now(); a.cd = Math.max(a.cd, now + 350); b.cd = Math.max(b.cd, now + 500); this.s(['p', a.id, b.id, pos, r2(g.x), r2(g.z), r2(g.w)]); }
+    free(f) { const g = f.g; if (!g) return; g.a.g = g.b.g = null; g.sub = null; this.s(['p', g.a.id, g.b.id, -1]); }
+    /* 맞음. res 1 맞음 2 막음 3 피함 4 반격 5 쓰러짐 6 넘어감 7 방어됨 */
+    out(a, b, i, res, dmg, kb) { this.s(['h', a.id, b.id, i, res, Math.round(dmg), kb || 0]); }
+    dmg(b, n, by, why) { b.hp = Math.max(0, b.hp - n); if (b.hp <= 0 && !b.ko) this.kill(b, why || 'ko', by); }
+    kill(f, why, by) { if (f.ko) return; f.ko = 1; this.free(f); f.act = null; this.s(['k', f.id, why, by ? by.id : 0]); this.chk(); }
+    chk() { if (this.end) return; const L = [0, 1].map((t) => [...this.F.values()].filter((f) => f.t === t && !f.ko).length); if (!L[0] || !L[1]) this.fin(L[0] ? 0 : L[1] ? 1 : 2, 'ko'); }
+    fin(w, why) { if (this.end) return; this.end = this.h.now(); for (const f of this.F.values()) this.free(f); this.win = w; this.s(['e', this.id, w, why, w === 2 ? this.bet : this.bet * 2]); if (this.h.done) this.h.done(this); }
+    hit(f, now) { const { i, e, jump } = f.act, m = Mv[i], o = m[8], b = this.F.get(e); f.act = null; if (!b || b.ko || f.ko) return; const R = this.h.rnd, pw = (.6 + .4 * f.st / 100) * (f.fb > now ? 1.3 : 1) * (f.cnt > now ? 1.5 : 1), fb = f.fb > now && b.dS < now - 150; if (f.fb > now) f.fb = 0;
+      if (f.g) { if (f.g !== b.g) return; return this.ghit(f, b, i, m, o, pw, now); } if (b.g) { if (this.dist(f, b) < m[6] + .8 && 'pk'.includes(m[1])) { this.out(f, b, i, 1, m[2] * .6 * pw); this.dmg(b, m[2] * .6 * pw, f); } else this.out(f, b, i, 0, 0); return; }
+      if (jump) { if (b.down > now && this.dist(f, b) < 2.6) { this.out(f, b, i, 1, 6); this.link(f, b, R() < .5 ? 4 : 1); this.dmg(b, 6, f); } else this.out(f, b, i, 0, 0); return; }
+      const d = this.dist(f, b); if (d > m[6] + (o.go || 0) * .5 + .35) { this.out(f, b, i, 0, 0); return; }
+      if (m[1] === 't') return this.throwIt(f, b, i, m, o, now, fb);
+      const T1 = (...n) => !fb && this.dn(b, now, ...n); if (o.tricky && this.dn(b, now, '가드') && R() < .5) b.dT = 0;
+      if (T1('카운터') && m[1] === 'p') { this.out(f, b, i, 4, 0); this.out(b, f, ix['크로스'], 1, 13); f.stun = now + 700; this.dmg(f, 13, b); return; }
+      if (T1('패링') && m[1] === 'p') { this.out(f, b, i, 3, 0); f.stun = now + 420; b.cnt = now + 1000; return; } if (T1('위빙', '슬립', '더킹') && o.h === 'H') { this.out(f, b, i, 3, 0); b.cnt = now + 1000; return; } if (T1('백스텝')) { this.out(f, b, i, 3, 0); return; }
+      if (T1('로우킥 체크') && o.h === 'L') { this.out(f, b, i, 4, 0); this.dmg(f, 5, b); f.leg = Math.min(100, f.leg + 12); f.stun = now + 300; return; }
+      let n = m[2] * pw * (this.dn(b, now, '숨 고르기') ? 1.3 : 1), res = 1, kb = o.kb || 0; if (T1('가드') && o.h !== 'L') { n *= .25; res = 2; b.st = Math.max(0, b.st - n * 1.5); kb *= .6; } else if (T1('숄더 롤') && m[1] === 'p') { n *= .15; res = 2; b.cnt = now + 700; kb = 0; }
+      if (res === 1) { b.act = null; b.stun = Math.max(b.stun, now + (o.st || 180 + n * 12)); if (o.tire) b.st = Math.max(0, b.st - o.tire); if (o.fx === 'eye') b.eye = now + 3500; if (o.fx === 'bleed') b.bl = now + 6000; if (o.fx && o.fx.startsWith('leg')) b.leg = Math.min(100, b.leg + (o.fx === 'leg2' ? 18 : 12)); if (o.self) this.dmg(f, o.self, b);
+        if (o.kd && R() < o.kd * (b.hp < 40 ? 2 : 1) * (f.cnt > now ? 1.6 : 1) && b.hp - n > 0) { res = 5; b.down = now + 2000; b.stun = now + 2000; } else if (b.leg >= 70 && o.h === 'L' && R() < .4) { res = 5; b.down = now + 1500; b.stun = now + 1500; } }
+      f.cnt = 0; this.out(f, b, i, res, n, kb); if (kb) this.shove(b, f, now); this.dmg(b, n, f); }
+    shove(b, f, now) { b.shT = now; b.shB = f.id; }
+    throwIt(f, b, i, m, o, now, fb) { const R = this.h.rnd, dn = b.down > now, st = (f.st - b.st) / 260 + (100 - b.hp) / 500, cg = f.g ? .15 : 0; let p = (o.p || .5) + st + cg + (b.leg / 400) + (b.stun > now ? .25 : 0); if (!fb && !dn) { if (this.dn(b, now, '스프롤') && ['더블렉', '싱글렉', '앵클픽'].includes(m[0])) { this.out(f, b, i, 7, 0); f.stun = now + 700; f.st = Math.max(0, f.st - 10); b.cnt = now + 1200; return; } if (this.dn(b, now, '언더훅')) p -= .5; if (this.dn(b, now, '백스텝') && !f.g) p = 0; if (b.act && Mv[b.act.i][1] === 'k') p += .2; } if (dn) p = 1;
+      if (R() > p) { this.out(f, b, i, 7, 0); f.stun = now + 250; return; } const was = f.g; if (o.to === -1) { this.free(f); b.act = null; b.stun = now + 500; this.out(f, b, i, 6, m[2], o.kb); this.shove(b, f, now); this.dmg(b, m[2], f); return; }
+      this.out(f, b, i, 6, m[2]); this.dmg(b, m[2], f); if (b.ko) return; if (was) { was.a.g = was.b.g = null; } if (o.bot) this.link(b, f, 1); else this.link(f, b, dn && o.to > 0 ? Math.max(3, o.to) : o.to); if (o.sub) this.subGo(f, b, ix[o.sub], 38, now); }
+    subGo(f, b, i, p, now) { f.g.sub = { by: f, i, p, t: now, sp: Mv[i][8].sub }; f.tap = b.tap = 0; this.s(['b', f.id, b.id, i, p]); }
+    /* 엉킨 상태에서 */
+    ghit(f, b, i, m, o, pw, now) { const R = this.h.rnd, base = this.dn(b, now, '버티기'), pos = f.g.pos; if (m[1] === 't') return this.throwIt(f, b, i, m, o, now, false); if (m[1] !== 'g') { let n = m[2] * pw, res = 1; if (this.dn(b, now, '가드')) { n *= .3; res = 2; } if (o.fx === 'eye' && res === 1) b.eye = now + 3000; if (o.st && res === 1) b.stun = now + o.st; if (o.tire && res === 1) b.st = Math.max(0, b.st - o.tire); this.out(f, b, i, res, n); return this.dmg(b, n, f); }
+      if (m[2] && !o.to) { let n = m[2] * pw * [1, .8, .9, 1, 1.25, 1.1][pos], res = 1; if (base) { n *= .4; res = 2; } this.out(f, b, i, res, n); this.dmg(b, n, f); if (o.away && !b.ko && R() < o.away) this.free(f); return; }
+      let p = o.p + (f.st - b.st) / 240 + (100 - b.hp) / 600 - (base ? .38 : 0); if (b.stun > now) p += .2; if (R() > p) { this.out(f, b, i, 7, 0); f.st = Math.max(0, f.st - 3); return; }
+      if (o.sub) { this.out(f, b, i, 6, 0); return this.subGo(f, b, i, 40, now); } this.out(f, b, i, 6, m[2]); if (m[2]) this.dmg(b, m[2], f); if (b.ko || f.ko || !f.g) return; if (o.tire) b.st = Math.max(0, b.st - o.tire); if (o.to === -1) return this.free(f); if (o.flip) this.link(f, b, o.to); else this.top(f) ? this.link(f, b, o.to) : this.link(b, f, o.to); }
+    /* 연타: 조이기와 빠져나오기 */
+    tap(id, n) { const f = this.F.get(id); if (!f || !f.g || !f.g.sub) return; f.tap = Math.min(4, f.tap + cl(n | 0, 0, 3)); }
+    quit(id) { const f = this.F.get(id); if (f && !f.ko && !this.end) this.kill(f, 'quit'); }
+    /* 높이가 갑자기 떨어지면 장외 */
+    moved(id, y) { const f = this.F.get(id), now = this.h.now(); if (!f || f.ko || this.end || now < this.t0) return; f.hy.push([now, y]); while (f.hy.length && now - f.hy[0][0] > 1700) f.hy.shift(); if (Math.max(...f.hy.map((q) => q[1])) - y > 3.6) { const by = f.shT && now - f.shT < 5000 ? this.F.get(f.shB) : null; this.kill(f, by ? 'fall' : 'jump', by); } }
+    tick() { const now = this.h.now(), dt = Math.min(.5, (now - this.t) / 1000); this.t = now; if (this.end) return; if (now < this.t0) return;
+      for (const f of this.F.values()) { if (f.ko) continue; f.st = Math.min(100, f.st + dt * (this.dn(f, now, '숨 고르기') ? 30 : f.g ? 4 : 7.5)); if (f.bl > now) this.dmg(f, dt * .8, null, 'ko'); if (f.ko) continue; if (f.act && f.act.t <= now) this.hit(f, now); if (this.end) return;
+        const g = f.g; if (g && g.a === f) { if (g.pos === 4 || g.pos === 3) g.b.st = Math.max(0, g.b.st - dt * 2.5); const s = g.sub; if (s) { const a = s.by, b = a === g.a ? g.b : g.a; s.p += dt * s.sp * (.5 + a.st / 200) * (1.3 - b.st / 250); if (now - (s.k || 0) > 240) { s.k = now; s.p += a.tap * 1.9 * (.6 + a.st / 250) - b.tap * 2.1 * (.6 + b.st / 250); a.st = Math.max(0, a.st - a.tap * .7 - .6); b.st = Math.max(0, b.st - b.tap * .6); a.tap = b.tap = 0; this.s(['b', a.id, b.id, s.i, Math.round(cl(s.p, 0, 100))]); if (s.p >= 100) { this.kill(b, 'sub:' + s.i, a); if (this.end) return; } else if (s.p <= 0 || now - s.t > 9000) { g.sub = null; a.cd = now + 900; this.s(['b', a.id, b.id, s.i, -1]); const r = this.h.rnd(); if (r < .35) this.link(b, a, 1); else if (r < .6) this.free(a); } } } }
+        const e = this.foes(f); if (!e.length) continue; if (Math.min(...e.map((q) => this.dist(f, q))) > 45) { f.far += dt; if (f.far > 15 && this.h.pos(f.id)) { this.kill(f, 'far'); if (this.end) return; } } else f.far = 0; }
+      if (now >= this.t1) { const S = [0, 1].map((t) => [...this.F.values()].filter((f) => f.t === t).reduce((s, f) => s + (f.ko ? 0 : f.hp), 0)); return this.fin(Math.abs(S[0] - S[1]) < 1 ? 2 : S[0] > S[1] ? 0 : 1, 'time'); }
+      if (now - this.ls > 250) { this.ls = now; this.s(['s', this.id, [...this.F.values()].map((f) => [f.id, Math.round(f.hp), Math.round(f.st), (f.stun > now ? 1 : 0) | (f.eye > now ? 2 : 0) | (f.down > now ? 4 : 0) | (f.ko ? 8 : 0) | (f.bl > now ? 16 : 0), Math.round(f.leg)]), Math.max(0, Math.round((this.t1 - now) / 1000))]); } }
+  }
+  const r2 = (v) => Math.round(v * 100) / 100;
+  return { M: Mv, ix, can, POS, Match };
+})();
+
 export class Room extends DurableObject {
   rate = new Map();
   constructor(ctx, env) { super(ctx, env); ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); }
@@ -337,7 +431,7 @@ export class Room extends DurableObject {
     if (now < (this.cn.get(a.id) || 0)) return true; this.cn.set(a.id, now + 420); const b = boss(); if (b && b !== ws) try { b.send(JSON.stringify(d[0] === 'nh' ? ['nh', a.id, num(d[1], 0, 200), num(d[2], 0, 3)] : ['nq', num(d[1], 0, 200)])); } catch {} return true;
   }
   fight(ws, a, d, now, p) {
-    if (!['at', 'pg', 'po', 'sw', 'sh'].includes(d[0])) return false; const seat = (w) => w.deserializeAttachment(), at = (id) => id > 0 && id !== a.id ? this.live('p').find((w) => { const b = seat(w); return b.ok && b.id === id; }) : null, pos = (b) => this.pos.get(b.id) || b.p, up = (q) => q && !((q[5] & 17) === 1) && !((q[5] & 24) === 8) && q[6] < 0;
+    if (!['at', 'pg', 'po', 'sw', 'sh'].includes(d[0])) return false; if (this.yM.size && (this.yMat(a.id) || ['at', 'pg'].includes(d[0]) && this.yMat(num(d[d[0] === 'at' ? 2 : 1], 0, 99)))) return true; const seat = (w) => w.deserializeAttachment(), at = (id) => id > 0 && id !== a.id ? this.live('p').find((w) => { const b = seat(w); return b.ok && b.id === id; }) : null, pos = (b) => this.pos.get(b.id) || b.p, up = (q) => q && !((q[5] & 17) === 1) && !((q[5] & 24) === 8) && q[6] < 0;
     if (d[0] === 'po') { for (const w of this.live('p')) { const b = seat(w); if (b.pg === a.id) { b.pg = 0; w.serializeAttachment(b); this.all(['pg', b.id, 0]); } } return true; }
     if (d[0] === 'pg' && !num(d[1], 0, 99)) { if (a.pg) { a.pg = 0; ws.serializeAttachment(a); this.all(['pg', a.id, 0], ws); } return true; }
     if (!up(p)) return true;
@@ -356,22 +450,40 @@ export class Room extends DurableObject {
   bkBack(now) { if (!this.bks || now < (this.bkN || 0)) return; this.bkN = now + 5000; let c = 0; this.bks.forEach((b, i) => { if (!b.p || b.s.some(Boolean)) { b.at = 0; return; } if (!b.at) { b.at = now; return; } if (now - b.at > 60000) { b.p = null; b.at = 0; c = 1; this.all(this.bkRow(i)); } }); if (c) this.ctx.storage.put('bk2', this.bks.map((x) => x.p)); }
   async bike(ws, a, d, now, p) { await this.bkLoad(); if (d[1] === -1) { if (a.bk) { this.bkFree(a, d, p); ws.serializeAttachment(a); } return; } const i = num(d[1], 0, 9), k = num(d[2], 0, 3), b = this.bks[i]; if (now < (this.bt.get(a.id) || 0) || b.s[k]) return; const dr = b.s[0] && this.pos.get(b.s[0]), q = dr ? [dr[0], dr[2]] : b.p; if (q && Math.hypot(q[0] - p[0], q[1] - p[2]) > 7 || p[5] & 1 || p[6] >= 0) return; this.bt.set(a.id, now + 400); if (a.bk) this.bkFree(a, null, p); b.s[k] = a.id; a.bk = [i, k]; ws.serializeAttachment(a); this.all(this.bkRow(i)); }
   bt = new Map();
+  /* ---- 야차룰 ---- 도전장, 베팅, 판정. 이기고 지는 건 전부 여기서 정한다 */
+  yL = new Map(); yM = new Map(); yT = 0;
+  yLob(id) { for (const l of this.yL.values()) if (l.A.includes(id) || l.B.includes(id)) return l; return null; }
+  yMat(id) { for (const m of this.yM.values()) if (m.F.has(id) && !m.end) return m; return null; }
+  yAll(to) { const d = ['Y', 'l', [...this.yL.values()].map((l) => [l.id, l.sz, l.bet, l.A, l.B]), [...this.yM.values()].map((m) => [m.id, m.T[0], m.T[1], m.bet])]; if (to) this.to(to, d); else this.all(d); }
+  yOut(id) { const l = this.yLob(id); if (!l) return false; if (l.id === id) this.yL.delete(id); else { l.A = l.A.filter((i) => i !== id); l.B = l.B.filter((i) => i !== id); } this.yAll(); return true; }
+  yLeft(id) { this.yOut(id); const m = this.yMat(id); if (m) m.quit(id); }
+  yRun() { if (this.yT) return; this.yT = setInterval(() => { for (const m of this.yM.values()) try { m.tick(); } catch { m.fin(2, 'time'); } if (!this.yM.size) { const now = Date.now(); let c = 0; for (const l of this.yL.values()) if (now - l.t > 6e5) { this.yL.delete(l.id); c = 1; } if (c) this.yAll(); if (!this.yL.size) { clearInterval(this.yT); this.yT = 0; } } }, 50); }
+  yMsg(ws, a, d) {
+    const k = d[1], id = a.id, busy = () => this.yLob(id) || this.yMat(id);
+    if (k === 'l') return this.yAll(ws);
+    if (k === 'm') { const m = this.yMat(id); if (m) { const r = m.act(id, num(d[2], 0, 99), num(d[3], 0, 99)); if (r === 'tired' || r === 'pos') this.to(ws, ['Y', 'n', r]); } return; }
+    if (k === 't') { const m = this.yMat(id); if (m) m.tap(id, num(d[2], 0, 3)); return; }
+    if (k === 'q') { if (!this.yOut(id)) { const m = this.yMat(id); if (m) m.quit(id); } return; }
+    if (k === 'o') { if (busy() || this.yL.size > 12) return; const bet = num(d[3], 0, 1000); if (![0, 50, 100, 200, 300, 500, 1000].includes(bet)) return; this.yL.set(id, { id, sz: num(d[2], 1, 5), bet, A: [id], B: [], t: Date.now() }); this.yAll(); this.yRun(); return; }
+    if (k === 'j') { const l = this.yL.get(num(d[2], 0, 99)); if (!l || busy()) return; const T = d[3] === 0 ? l.A : l.B; if (T.length >= l.sz) return; T.push(id); if (l.A.length === l.sz && l.B.length === l.sz) this.yGo(l); this.yAll(); }
+  }
+  yGo(l) { this.yL.delete(l.id); const id = this.yn = (this.yn || 0) + 1, m = new YK.Match(id, l.A, l.B, l.bet, { pos: (i) => this.pos.get(i) || null, send: (x) => this.all(x), now: () => Date.now(), rnd: () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296, done: () => { setTimeout(() => { this.yM.delete(id); this.yAll(); }, 3000); } }, 120 + l.sz * 60); this.yM.set(id, m); this.all(['Y', 'g', id, l.sz, l.bet, l.A, l.B, m.t0, m.t1]); this.yRun(); }
   async plazaMsg(ws, a, m) {
     if (m.length > 1400) return ws.close(4009, 'size');
-    const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 14) return ws.close(4008, 'rate');
+    const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 24) return ws.close(4008, 'rate');
     let d; try { d = JSON.parse(m); } catch { return; } if (!Array.isArray(d)) return;
     const f = (v, x, y) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(x, Math.min(y, v)) * 100) / 100 : 0; };
-    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); else { this.npcBoss(now); if (this.nm) ws.send(JSON.stringify(['nm', this.nm])); await this.bkLoad(); this.bks.forEach((b, i) => { if (b.p || b.s.some(Boolean)) ws.send(JSON.stringify(this.bkRow(i))); }); } return; }
+    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); else { this.npcBoss(now); if (this.nm) ws.send(JSON.stringify(['nm', this.nm])); this.yAll(ws); await this.bkLoad(); this.bks.forEach((b, i) => { if (b.p || b.s.some(Boolean)) ws.send(JSON.stringify(this.bkRow(i))); }); } return; }
     if (!a.ok) return;
     const p = this.pos.get(a.id) || a.p || [0, 0, 70, 0, 0, 0, -1, -1];
-    if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); }
+    if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); if (this.yM.size) { const m = this.yMat(a.id); if (m) m.moved(a.id, this.pos.get(a.id)[1]); } }
     if (d[0] === 'r') { const r = num(d[1], -1, 60), n = num(d[2], 1, 60); let s = -1; if (r >= 0) { const u = new Set(); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.id === a.id) continue; const e = this.pos.get(b.id) || b.p; if (e && e[6] === r) u.add(e[7]); } for (let i = 0; i < n; i++) if (!u.has(i)) { s = i; break; } const k = num(d[3], -1, 60); if (d[3] !== undefined && k >= 0 && k < n && !u.has(k)) s = k; } const e = p.slice(); e[6] = s < 0 ? -1 : r; e[7] = s; this.pos.set(a.id, e); a.p = e; ws.serializeAttachment(a); ws.send(JSON.stringify(['s', r, s])); this.mark(a.id); }
     if (d[0] === 'A') { if (!a.adm) return; const t = typeof d[2] === 'string' && d[2][0] === 'm' ? this.said.get(num(d[2].slice(1), 0, 1e9)) : num(d[2], 0, 99); return this.boss(ws, d[1], this.live('p').find((x) => x.deserializeAttachment().id === t)); }
     if (d[0] === 'F') return this.friend(ws, this.live('p').find((x) => { const b = x.deserializeAttachment(); return b.ok && b.id === num(d[1], 0, 99); }));
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
     if (d[0] === 'c' && now - q.c > 700) { const t = (typeof d[1] === 'string' ? d[1] : '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 80); if (t) { q.c = now; if (a.tg) { const k = this.mid = (this.mid || 0) + 1; this.said.set(k, a.id); if (this.said.size > 120) this.said.delete(this.said.keys().next().value); this.all(['c', 0, t, k], ws); } else this.all(['c', a.id, t], ws); } }
     if (d[0] === 'e') this.all(['e', a.id, num(d[1], 0, 7)], ws);
-    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; this.bkBack(now); if (!a.tg && d[0] === 'bk') return this.bike(ws, a, d, now, p); if (!a.tg && (this.crowd2(ws, a, d, now) || this.fight(ws, a, d, now, p))) return;
+    if (a.tg && this.tagMsg(ws, a, d, now, p)) return; this.bkBack(now); if (!a.tg && d[0] === 'Y') return this.yMsg(ws, a, d); if (!a.tg && d[0] === 'bk') return this.bike(ws, a, d, now, p); if (!a.tg && (this.crowd2(ws, a, d, now) || this.fight(ws, a, d, now, p))) return;
     if (d[0] === 'X' && a.tg) { const i = this.said.get(num(d[1], 0, 1e9)); if (!i) return; d = ['x', i]; }
     if (d[0] === 'x') { const t = this.live('p').find((w) => w.deserializeAttachment().id === num(d[1], 0, 99)); if (!t || t === ws) return; const b = t.deserializeAttachment(); if (b.adm) return; const v = this.vote.get(b.id) || new Set(); v.add(a.who); this.vote.set(b.id, v); if (v.size >= Math.max(3, Math.ceil(this.live('p').length * .2))) { const st = this.ctx.storage; await st.put('pban', [...((await st.get('pban')) || []), [b.who, now + 36e5]].slice(-200)); t.close(4003, 'ban'); } }
   }
@@ -429,7 +541,7 @@ export class Room extends DurableObject {
     const a = ws.deserializeAttachment(); if (a.bye) return; try { ws.close(1000); } catch {} await this.left(ws, a);
   }
   async left(ws, a) {
-    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { if (a.bk) { await this.bkLoad(); this.bkFree(a, null, this.pos.get(a.id) || a.p || [5, 0, 47, 0]); this.bt.delete(a.id); } this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws, 1); if (a.tg) this.tagLeft(a); else { this.cn.delete(a.id); this.cd.delete(a.id); if (this.nm === a.id) this.npcBoss(Date.now(), a.id); } return; }
+    this.rate.delete(ws); a.bye = 1; try { ws.serializeAttachment(a); } catch {} if (a.r === 'p') { if (a.bk) { await this.bkLoad(); this.bkFree(a, null, this.pos.get(a.id) || a.p || [5, 0, 47, 0]); this.bt.delete(a.id); } this.pos.delete(a.id); this.vote.delete(a.id); this.dirty.delete(a.id); if (a.ok) this.all(['l', a.id], ws, 1); if (a.tg) this.tagLeft(a); else { this.yLeft(a.id); this.cn.delete(a.id); this.cd.delete(a.id); if (this.nm === a.id) this.npcBoss(Date.now(), a.id); } return; }
     if (a.r === 'g') { const h = this.host(); if (h) h.send('#out ' + a.id); if (a.dep) this.ranks(); } else if (!this.host()) await this.ctx.storage.setAlarm(Date.now() + GRACE);
   }
   async webSocketError(ws) { await this.webSocketClose(ws); }
