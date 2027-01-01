@@ -492,6 +492,7 @@ export class Room extends DurableObject {
     const k = d[1], id = a.id, busy = () => this.yLob(id) || this.yMat(id);
     if (k === 'l') return this.yAll(ws);
     if (k === 'm') { const m = this.yMat(id); if (m) { const r = m.act(id, num(d[2], 0, 199), num(d[3], 0, 99)); if (r === 'tired' || r === 'pos') this.to(ws, ['Y', 'n', r]); } return; }
+    if (k === 'w') { const m = this.yM.get(num(d[2], 0, 1e9)); if (m && !m.end) for (const f of m.F.values()) { const g = f.g; if (g && g.a === f) { this.to(ws, ['Y', 'p', g.a.id, g.b.id, g.pos, g.x, g.z, g.w]); if (g.sub) this.to(ws, ['Y', 'b', g.sub.by.id, (g.sub.by === g.a ? g.b : g.a).id, g.sub.i, Math.round(g.sub.p)]); } } return; }
     if (k === 't') { const m = this.yMat(id); if (m) m.tap(id, num(d[2], 0, 3)); return; }
     if (k === 'q') { if (!this.yOut(id)) { const m = this.yMat(id); if (m) m.quit(id); } return; }
     if (k === 'o') { if (busy() || this.yL.size > 12) return; const bet = num(d[3], 0, 1000); if (![0, 50, 100, 200, 300, 500, 1000].includes(bet)) return; this.yL.set(id, { id, sz: num(d[2], 1, 5), bet, A: [id], B: [], t: Date.now() }); this.yAll(); this.yRun(); return; }
