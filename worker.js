@@ -614,3 +614,7 @@ export class Room2 extends DurableObject {
   async alarm() { if (!this.host()) await this.end(); }
   async end() { const code = await this.ctx.storage.get('code'); if (code) await this.env.BOARD.getByName('main').del(code); for (const w of this.ctx.getWebSockets()) try { w.close(4004, 'none'); } catch {} await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
 }
+
+/* 옛 저장소 자리. 다음 단계에서 지운다 */
+export class Room extends DurableObject { async alarm() {} }
+export class Board extends DurableObject { async alarm() {} }
