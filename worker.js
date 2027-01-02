@@ -545,16 +545,26 @@ export class Room2 extends DurableObject {
     if (k === 'j') { const l = this.yL.get(num(d[2], 0, 99)); if (!l || busy()) return; const T = d[3] === 0 ? l.A : l.B; if (T.length >= l.sz) return; T.push(id); if (l.A.length === l.sz && l.B.length === l.sz) this.yGo(l); this.yAll(); }
   }
   yGo(l) { this.yL.delete(l.id); const id = this.yn = (this.yn || 0) + 1, m = new YK.Match(id, l.A, l.B, l.bet, { pos: (i) => this.pos.get(i) || null, send: (x) => this.all(x), now: () => Date.now(), rnd: () => crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296, done: () => { setTimeout(() => { this.yM.delete(id); this.yAll(); }, 3000); } }, 900); this.yM.set(id, m); this.all(['Y', 'g', id, l.sz, l.bet, l.A, l.B, m.t0, m.t1]); this.yRun(); }
+  /* 바닥에 놓은 물건. 먼저 누른 한 사람만 줍는다 */
+  item(ws, a, d, now, p, q, f) {
+    const D = this.dr || (this.dr = new Map());
+    if (d[0] === 'hd') { const k = num(d[1], 0, 5); if (a.hd === k) return; a.hd = k; ws.serializeAttachment(a); this.all(['hd', a.id, k], ws); return; }
+    if (d[0] === 'dp') { if (now - (q.dp || 0) < 250) return; q.dp = now; const k = num(d[1], 1, 5); let x = f(d[2], -200, 200), y = f(d[3], -25, 60), z = f(d[4], -570, 80); if (Math.hypot(x - p[0], z - p[2]) > 4 || Math.abs(y - p[1]) > 3) { x = p[0]; y = p[1]; z = p[2]; }
+      for (const [i, e] of D) if (now - e[4] > 6e5 || D.size >= 60) { D.delete(i); this.all(['dk', i, 0]); } else break;
+      const id = this.di = (this.di || now % 1e9) + 1; D.set(id, [k, x, y, z, now]); this.all(['dp', id, k, x, y, z, a.id]); return; }
+    const id = num(d[1], 0, 4e9), e = D.get(id); if (!e) { ws.send(JSON.stringify(['dk', id, 0])); return; } if (Math.hypot(e[1] - p[0], e[3] - p[2]) > 5) return; D.delete(id); this.all(['dk', id, a.id]);
+  }
   async plazaMsg(ws, a, m) {
     if (m.length > 1400) return ws.close(4009, 'size');
     const now = Date.now(), q = this.rate.get(ws) || { t: now, n: 0, c: 0 }; if (now - q.t > 1000) { q.t = now; q.n = 0; } this.rate.set(ws, q); if (++q.n > 24) return ws.close(4008, 'rate');
     let d; try { d = JSON.parse(m); } catch { return; } if (!Array.isArray(d)) return;
     const f = (v, x, y) => { v = Number(v); return Number.isFinite(v) ? Math.round(Math.max(x, Math.min(y, v)) * 100) / 100 : 0; };
-    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); else { this.npcBoss(now); if (this.nm) ws.send(JSON.stringify(['nm', this.nm])); this.yAll(ws); await this.bkLoad(); this.bks.forEach((b, i) => { if (b.p || b.s.some(Boolean)) ws.send(JSON.stringify(this.bkRow(i))); }); } return; }
+    if (d[0] === 'm' && !a.ok) { a.ok = 1; a.n = nameOf(d[1]); a.c = num(d[2], 0, 7); const l = d[3] && typeof d[3] === 'object' ? JSON.stringify(d[3]) : ''; a.l = l && l.length < 1100 ? JSON.parse(l) : null; if (a.tg) a.st = num(d[4], 0, STAKE); ws.serializeAttachment(a); this.all(['j', a.id, a.n, a.c, a.l, a.adm], ws, 1); if (a.tg) this.tagJoin(ws, a); else { this.npcBoss(now); ws.send(JSON.stringify(['dl', [...(this.dr || [])].map(([i, e]) => [i, e[0], e[1], e[2], e[3]]), this.live('p').map((x) => x.deserializeAttachment()).filter((b) => b.hd && b.id !== a.id).map((b) => [b.id, b.hd])])); if (this.nm) ws.send(JSON.stringify(['nm', this.nm])); this.yAll(ws); await this.bkLoad(); this.bks.forEach((b, i) => { if (b.p || b.s.some(Boolean)) ws.send(JSON.stringify(this.bkRow(i))); }); } return; }
     if (!a.ok) return;
     const p = this.pos.get(a.id) || a.p || [0, 0, 70, 0, 0, 0, -1, -1];
     if (d[0] === 'p') { this.pos.set(a.id, [f(d[1], -200, 200), f(d[2], -25, 60), f(d[3], -570, 80), f(d[4], -7, 7), f(d[5], 0, 9), num(d[6], 0, 255), p[6], p[7]]); this.mark(a.id); if (this.yM.size) { const m = this.yMat(a.id); if (m) m.moved(a.id, this.pos.get(a.id)[1]); } }
     if (d[0] === 'r') { const r = num(d[1], -1, 60), n = num(d[2], 1, 60); let s = -1; if (r >= 0) { const u = new Set(); for (const w of this.live('p')) { const b = w.deserializeAttachment(); if (b.id === a.id) continue; const e = this.pos.get(b.id) || b.p; if (e && e[6] === r) u.add(e[7]); } for (let i = 0; i < n; i++) if (!u.has(i)) { s = i; break; } const k = num(d[3], -1, 60); if (d[3] !== undefined && k >= 0 && k < n && !u.has(k)) s = k; } const e = p.slice(); e[6] = s < 0 ? -1 : r; e[7] = s; this.pos.set(a.id, e); a.p = e; ws.serializeAttachment(a); ws.send(JSON.stringify(['s', r, s])); this.mark(a.id); }
+    if (!a.tg && (d[0] === 'dp' || d[0] === 'dg' || d[0] === 'hd')) return this.item(ws, a, d, now, p, q, f);
     if (d[0] === 'A') { if (!a.adm) return; const t = typeof d[2] === 'string' && d[2][0] === 'm' ? this.said.get(num(d[2].slice(1), 0, 1e9)) : num(d[2], 0, 99); return this.boss(ws, d[1], this.live('p').find((x) => x.deserializeAttachment().id === t)); }
     if (d[0] === 'F') return this.friend(ws, this.live('p').find((x) => { const b = x.deserializeAttachment(); return b.ok && b.id === num(d[1], 0, 99); }));
     if (d[0] === 'c' && a.mute) return this.tell(ws, ['mute', 1]);
