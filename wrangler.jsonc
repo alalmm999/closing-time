@@ -11,9 +11,12 @@
   "observability": { "enabled": false },
   "durable_objects": {
     "bindings": [
-      { "name": "ROOM", "class_name": "Room" },
-      { "name": "BOARD", "class_name": "Board" }
+      { "name": "ROOM", "class_name": "Room2" },
+      { "name": "BOARD", "class_name": "Board2" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room", "Board"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room", "Board"] },
+    { "tag": "v2", "new_sqlite_classes": ["Room2", "Board2"], "deleted_classes": ["Room", "Board"] }
+  ]
 }

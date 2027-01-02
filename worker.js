@@ -119,7 +119,7 @@ export default {
 };
 
 // 공개 방 목록
-export class Board extends DurableObject {
+export class Board2 extends DurableObject {
   rooms = new Map();
   put(code, r) { if (this.rooms.has(code) || this.rooms.size < 200) this.rooms.set(code, { ...r, t: Date.now() }); }
   del(code) { this.rooms.delete(code); }
@@ -360,7 +360,7 @@ const YK = (() => { const DMG = .68;
   return { low, M: Mv, VT, think, ix, can, POS, Match, art, arts: [...Object.keys(AR), '막싸움'] };
 })();
 
-export class Room extends DurableObject {
+export class Room2 extends DurableObject {
   rate = new Map();
   constructor(ctx, env) { super(ctx, env); ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); }
   live(tag) { return this.ctx.getWebSockets(tag).filter((w) => w.readyState === 1); }
