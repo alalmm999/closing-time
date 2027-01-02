@@ -21,6 +21,7 @@ const idOf = (s) => { s = typeof s === 'string' ? s.trim().normalize('NFC').toLo
 const EASY = /^(.)\1+$|^(0?12345678\d*|87654321|password\d*|qwer(ty)?1234|qwertyui.*|asdf1234|abcd1234|1q2w3e4r.*|11112222|12341234)$/i, pwBad = (p, id) => typeof p !== 'string' || p.length < 8 || p.length > 64 ? 'short' : EASY.test(p) || p.toLowerCase() === id ? 'weak' : '';
 const dataOf = (d) => { const o = {}; if (d && typeof d === 'object') for (const k of Object.keys(d).slice(0, 12)) if (/^closing-[a-z0-9-]{2,12}$/.test(k) && typeof d[k] === 'string') o[k] = d[k]; return JSON.stringify(o).length <= 48000 ? o : null; };
 const newCode = () => { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', B = crypto.getRandomValues(new Uint32Array(12)); return [...B].map((x, i) => (i && i % 4 === 0 ? '-' : '') + A[x % A.length]).join(''); }, codeOf = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+const rcKey = (c) => sha('rcv|' + codeOf(c));
 // 처음 한 번만 쓰는 관리자 비번(되돌릴 수 없게 바꾼 값). 게임 안에서 바꾸면 이 값은 안 쓰인다. 비번을 잊으면 v 를 올리고 새 값을 넣는다
 const ADM = { v: 1, s: '5579a179742d459ad1ad043993de0765', h: '96864e1ef43abc783fd49106eb45f3317ee3f582493eadba62fd0e11019635ae' };
 
@@ -82,7 +83,8 @@ export default {
       const B = (n) => env.BOARD.getByName(n);
       if (u.pathname === '/admin') { if (await tooMany(env.RL_JOIN, 'adm|' + ip)) return out({ e: 'slow' }); if (await sec.no()) return out({ e: 'shut' }); const me = idOf(b.id), uid = me && await B('u:' + me).uidOf(b.t); if (!uid) return out({ e: 'login' }); if (['sec', 'block', 'unblock', 'wipe'].includes(b.a)) { const c = await B('admin').admin({ a: 'chk', k: b.k, id: me, uid }, ip); if (!c.ok) { log('adbad', me); return out(c); } return out(await B('sec').secDo({ a: b.a, who: b.who, n: b.n, d: b.d }, ip)); }
         const R = await B('admin').admin({ a: b.a, pw: b.pw, nw: b.nw, k: b.k, who: b.who, id: me, uid }, ip); if (b.a === 'in') log(R.ok ? 'adok' : 'adbad', me); else if (R.e === 'bad' || R.e === 'slow') log('adbad', me); return out(R); }
-      const id = idOf(b.id); if (!id) return out({ e: 'id' }); if (!['new', 'in', 'load', 'save', 'out', 'pw', 'del', 'reset', 'pass'].includes(b.a)) return out({ e: 'no' }, 400);
+      if (b.a === 'find') { if (await tooMany(env.RL_JOIN, 'ac|' + ip)) return out({ e: 'slow' }); if (await sec.no()) return out({ e: 'shut' }); const R = await B('rcv').rcFind(b.code, ip); if (!R.ok) log('inbad', ''); return out(R); }
+      const id = idOf(b.id); if (!id) return out({ e: 'id' }); if (!['new', 'in', 'load', 'save', 'out', 'pw', 'del', 'reset', 'pass', 'code'].includes(b.a)) return out({ e: 'no' }, 400);
       if (await tooMany(env.RL_JOIN, b.a === 'save' || b.a === 'load' || b.a === 'out' || b.a === 'pass' ? 'sv|' + id + '|' + ip : 'ac|' + ip)) return out({ e: 'slow' });
       if (['new', 'in', 'reset', 'pass'].includes(b.a) && await sec.no()) return out({ e: 'shut' });
       if (b.a === 'new') { const e = pwBad(b.pw, id); if (e) return out({ e }); if ((await B('u:' + id).acct({ a: 'has', id })).has) return out({ e: 'taken' }); if (!await B('signup').slot(ip)) return out({ e: 'many' }); }
@@ -136,17 +138,18 @@ export class Board2 extends DurableObject {
   async acct(b, ip) {
     const st = this.ctx.storage, a = b.a, id = b.id, A = await st.get('acct');
     if (a === 'has') return { ok: 1, has: A ? 1 : 0 };
-    if (a === 'new') { if (A) return { e: 'taken' }; const e = pwBad(b.pw, id), d = dataOf(b.d); if (e) return { e }; if (!d) return { e: 'big' }; const s = rand(16), h = await kdf(b.pw, s), code = newCode(), cs = rand(16), ch = await sha(cs + codeOf(code)); if (await st.get('acct')) return { e: 'taken' }; await st.put({ acct: { s, h, cs, ch, at: Date.now(), uid: rand(8) }, data: { d, v: 1, w: '' } }); return { ok: 1, t: await this.ticket(1), v: 1, code }; }
+    if (a === 'new') { if (A) return { e: 'taken' }; const e = pwBad(b.pw, id), d = dataOf(b.d); if (e) return { e }; if (!d) return { e: 'big' }; const s = rand(16), h = await kdf(b.pw, s); if (await st.get('acct')) return { e: 'taken' }; const N = { s, h, at: Date.now(), uid: rand(8) }; await st.put({ acct: N, data: { d, v: 1, w: '' } }); const code = await this.codePut(N, id); return { ok: 1, t: await this.ticket(1), v: 1, code }; }
     if (!A) { if (a === 'in') await kdf(String(b.pw || '').slice(0, 64), 'none'); return { e: a === 'in' ? 'bad' : a === 'reset' ? 'code' : 'out' }; }
-    if (a === 'in') { if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (A.ban) return { e: 'banned' }; const D = await st.get('data'); return { ok: 1, t: await this.ticket(), v: D.v, d: D.d }; }
-    if (a === 'reset') { const e = pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await sha(A.cs + codeOf(b.code)), A.ch)) return { e: 'code' }; await this.good(ip); const s = rand(16), code = newCode(), cs = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s), cs, ch: await sha(cs + codeOf(code)) }); await st.delete('tok'); return { ok: 1, code }; }
+    if (a === 'in') { if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (A.ban) return { e: 'banned' }; const D = await st.get('data'); return { ok: 1, t: await this.ticket(), v: D.v, d: D.d, hp: A.hp || 0 }; }
+    if (a === 'reset') { const e = pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; const c = codeOf(b.code), T = A.tmp && A.tmp.t > Date.now() ? A.tmp : 0; if (!same(await sha(A.cs + c), A.ch) && !(T && same(await sha(T.s + c), T.h))) return { e: 'code' }; await this.good(ip); const s = rand(16), code = await this.codePut(A, id, { s, h: await kdf(b.nw, s) }); await st.delete('tok'); return { ok: 1, code }; }
     if (!await this.valid(b.t)) return { e: 'out' }; if (A.ban) return { e: 'banned' };
     // 같이 하기 표: 한 번만 쓰고 1분 뒤에 못 쓴다
     if (a === 'pass') { if ((A.kick || 0) > Date.now()) return { e: 'kicked' }; const p = rand(24), now = Date.now(), adm = b.k && await this.env.BOARD.getByName('admin').isAdm(b.k, id, A.uid) ? 1 : 0; await st.put('pass', [...((await st.get('pass')) || []).filter((x) => x[1] > now).slice(-5), [await sha(p), now + 60000, adm]]); return { ok: 1, p }; }
-    if (a === 'load') { const D = await st.get('data'); return { ok: 1, v: D.v, w: D.w, d: D.d }; }
+    if (a === 'load') { const D = await st.get('data'); return { ok: 1, v: D.v, w: D.w, d: D.d, hp: A.hp || 0 }; }
     if (a === 'save') { const D = await st.get('data'), w = String(b.w || '').slice(0, 24), d = dataOf(b.d); if (!d) return { e: 'big' }; if (b.v !== D.v && !(w && w === D.w)) return { e: 'old' }; await st.put('data', { d, v: D.v + 1, w }); return { ok: 1, v: D.v + 1 }; }
     if (a === 'out') { const h = await sha(b.t); await st.put('tok', ((await st.get('tok')) || []).filter((x) => x[0] !== h)); return { ok: 1 }; }
-    if (a === 'pw' || a === 'del') { const e = a === 'pw' && pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (a === 'del') { const F = await this.frAll(); if (F.c) await this.env.BOARD.getByName('codes').codeDel(F.c, A.uid); await this.env.BOARD.getByName('admin').gone(id, A.uid); await st.deleteAll(); return { ok: 1 }; } const s = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
+    if (a === 'code') { if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); return { ok: 1, code: await this.codePut(A, id) }; }
+    if (a === 'pw' || a === 'del') { const e = a === 'pw' && pwBad(b.nw, id); if (e) return { e }; if (!await this.tryOk(ip)) return { e: 'slow' }; if (!same(await kdf(String(b.pw || '').slice(0, 64), A.s), A.h)) return { e: 'bad' }; await this.good(ip); if (a === 'del') { const F = await this.frAll(); if (F.c) await this.env.BOARD.getByName('codes').codeDel(F.c, A.uid); await this.env.BOARD.getByName('admin').gone(id, A.uid); await this.env.BOARD.getByName('rcv').rcDel(A.rk, A.uid); await st.deleteAll(); return { ok: 1 }; } const s = rand(16); await st.put('acct', { ...A, s, h: await kdf(b.nw, s), tmp: 0, hp: 0 }); return { ok: 1, t: await this.ticket(1) }; }
     return { e: 'no' };
   }
   /* ---- 접속 기록 ---- 'sec' 이라는 물건 하나만 쓴다 */
@@ -210,6 +213,13 @@ export class Board2 extends DurableObject {
   async prvMake(id) { const w = await sha('prv|' + id), M = await this.prvSweep(w), mine = Object.keys(M).find((c) => M[c].w === w); if (mine) return { ok: 1, c: mine }; if (Object.keys(M).length >= PRV) return { e: 'full' }; let c; do c = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000); while (M[c]); M[c] = { t: Date.now(), w }; await this.ctx.storage.put('prv', M); return { ok: 1, c }; }
   async prvIn(c, id) { const now = Date.now(), b = this.prvBad.get(id); if (b && b.t > now && b.n >= 8) return 'slow'; const M = await this.prvAll(), r = /^\d{6}$/.test(c) && M[c]; let n = 0; if (r) n = await this.env.ROOM.getByName('priv-' + c).prvN(); if (!r || !n && now - r.t > 18e5) { if (this.prvBad.size > 5000) this.prvBad.clear(); this.prvBad.set(id, b && b.t > now ? { n: b.n + 1, t: b.t } : { n: 1, t: now + 6e5 }); return 'none'; } if (n >= PLAZA) return 'many'; const N = await this.prvAll(); if (N[c]) { N[c].t = now; await this.ctx.storage.put('prv', N); } return ''; }
   async usePass(p) { const st = this.ctx.storage, A = await st.get('acct'); if (!A || A.ban || (A.kick || 0) > Date.now()) return null; const h = await sha(p), L = (await st.get('pass')) || [], e = L.find((x) => x[1] > Date.now() && same(x[0], h)); if (!e) return null; await st.put('pass', L.filter((x) => x !== e)); return { adm: e[2], mute: A.mute ? 1 : 0 }; }
+  /* 복구 코드로 아이디 찾기: 'rcv' 라는 물건 하나만 쓴다. 코드는 되돌릴 수 없게 바꿔서만 적는다 */
+  async rcSet(k, v) { await this.ctx.storage.put('r:' + k, v); }
+  async rcDel(k, uid) { const v = k && await this.ctx.storage.get('r:' + k); if (v && v[1] === uid) await this.ctx.storage.delete('r:' + k); }
+  async rcFind(code, ip) { if (!await this.tryOk(ip)) return { e: 'slow' }; const v = await this.ctx.storage.get('r:' + await rcKey(code)); if (!v) return { e: 'code' }; await this.good(ip); return { ok: 1, id: v[0] }; }
+  async codePut(A, id, more) { const R = this.env.BOARD.getByName('rcv'), code = newCode(), cs = rand(16), rk = await rcKey(code), old = A.rk; await R.rcSet(rk, [id, A.uid]); await this.ctx.storage.put('acct', { ...A, ...more, cs, ch: await sha(cs + codeOf(code)), rk, tmp: 0, hp: 0 }); await R.rcDel(old, A.uid); return code; }
+  /* 관리자가 만들어 주는 임시 코드: 하루 안에 한 번만 쓸 수 있다 */
+  async tmpCode() { const A = await this.ctx.storage.get('acct'); if (!A || A.ban) return ''; const code = newCode(), s = rand(16); await this.ctx.storage.put('acct', { ...A, tmp: { s, h: await sha(s + codeOf(code)), t: Date.now() + DAY }, hp: Date.now() }); return code; }
   async uidOf(t) { const A = await this.ctx.storage.get('acct'); return A && !A.ban && await this.valid(t) ? A.uid : null; }
   async flag(k, v) { const A = await this.ctx.storage.get('acct'); if (A && ['ban', 'mute', 'kick'].includes(k)) await this.ctx.storage.put('acct', { ...A, [k]: v }); }
   /* 관리자: 관리자 비번을 처음 맞힌 계정 하나만 관리자 계정이 된다 */
@@ -222,6 +232,7 @@ export class Board2 extends DurableObject {
     if (b.a === 'in') { const e = await okPw(); if (e) return { e }; const o = await st.get('own'); if (o && (o.id !== b.id || o.uid !== b.uid)) return { e: 'owner' }; if (!o) await st.put('own', { id: b.id, uid: b.uid }); return { ok: 1, t: await this.ticket() }; }
     if (!await this.isAdm(b.k, b.id, b.uid)) return { e: 'out' };
     if (b.a === 'bans') return { ok: 1, l: ((await st.get('bans')) || []).slice().reverse() }; if (b.a === 'unban') { const w = idOf(b.who); if (!w) return { e: 'no' }; await this.env.BOARD.getByName('u:' + w).flag('ban', 0); await st.put('bans', ((await st.get('bans')) || []).filter((x) => x[0] !== w)); return { ok: 1 }; } if (b.a === 'chk') return { ok: 1 };
+    if (b.a === 'help') { const w = idOf(b.who); if (!w) return { e: 'id' }; const e = await okPw(); if (e) return { e }; const code = await this.env.BOARD.getByName('u:' + w).tmpCode(); return code ? { ok: 1, code } : { e: 'none' }; }
     if (b.a === 'pw') { const w = pwBad(b.nw, 'admin'); if (w) return { e: w }; const e = await okPw(); if (e) return { e }; const s = rand(16); await st.put('adm', { v: ADM.v, s, h: await kdf(b.nw, s) }); return { ok: 1, t: await this.ticket(1) }; }
     return { e: 'no' };
   }
@@ -614,7 +625,3 @@ export class Room2 extends DurableObject {
   async alarm() { if (!this.host()) await this.end(); }
   async end() { const code = await this.ctx.storage.get('code'); if (code) await this.env.BOARD.getByName('main').del(code); for (const w of this.ctx.getWebSockets()) try { w.close(4004, 'none'); } catch {} await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); }
 }
-
-/* 옛 저장소 자리. 다음 단계에서 지운다 */
-export class Room extends DurableObject { async alarm() {} }
-export class Board extends DurableObject { async alarm() {} }

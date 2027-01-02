@@ -17,6 +17,7 @@
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Room", "Board"] },
-    { "tag": "v2", "new_sqlite_classes": ["Room2", "Board2"] }
+    { "tag": "v2", "new_sqlite_classes": ["Room2", "Board2"] },
+    { "tag": "v3", "deleted_classes": ["Room", "Board"] }
   ]
 }
